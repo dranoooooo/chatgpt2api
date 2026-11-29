@@ -53,7 +53,19 @@ func (h *TaskHandler) imageGeneration(c *gin.Context) {
 	if body.Quality == "" {
 		body.Quality = "auto"
 	}
-	item, err := h.service.SubmitImage(c.Request.Context(), identity(c), service.ImageRequest{Prompt: body.Prompt, Model: body.Model, Count: body.Count, Size: body.Size, Quality: body.Quality, ResponseFormat: "url", BaseURL: requestBaseURL(c)}, body.HistoryID, body.TurnID, "image_generation")
+	var images [][]byte
+	var imageNames, imageMIMEs []string
+	for _, reference := range imageReferences(body.Images) {
+		image, err := decodeImage(c.Request.Context(), reference)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, err)
+			return
+		}
+		images = append(images, image.Data)
+		imageNames = append(imageNames, image.Name)
+		imageMIMEs = append(imageMIMEs, image.MIME)
+	}
+	item, err := h.service.SubmitImage(c.Request.Context(), identity(c), service.ImageRequest{Prompt: body.Prompt, Model: body.Model, Count: body.Count, Size: body.Size, Quality: body.Quality, ResponseFormat: "url", BaseURL: requestBaseURL(c), Images: images, ImageNames: imageNames, ImageMIMEs: imageMIMEs}, body.HistoryID, body.TurnID, "image_generation")
 	writeTask(c, item, err)
 }
 func (h *TaskHandler) imageEdit(c *gin.Context) {
@@ -91,11 +103,12 @@ func taskResponse(item repository.Task) gin.H {
 }
 
 type ImageGenerationRequest struct {
-	Prompt    string `json:"prompt" binding:"required"`
-	HistoryID *int64 `json:"history_id"`
-	TurnID    *int64 `json:"turn_id"`
-	Model     string `json:"model"`
-	Count     int    `json:"n"`
-	Size      string `json:"size"`
-	Quality   string `json:"quality"`
+	Prompt    string   `json:"prompt" binding:"required"`
+	HistoryID *int64   `json:"history_id"`
+	TurnID    *int64   `json:"turn_id"`
+	Model     string   `json:"model"`
+	Count     int      `json:"n"`
+	Size      string   `json:"size"`
+	Quality   string   `json:"quality"`
+	Images    []any    `json:"images"`
 }

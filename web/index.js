@@ -723,6 +723,7 @@ Alpine.data("chat", () => {
     async select(id) {
       try {
         this.loaded[id] = await api(`/api/conversations/${id}`);
+        this.markPendingFailed(this.loaded[id]);
         this.activeId = id;
         this.error = "";
         this.sideOpen = false;
@@ -730,6 +731,14 @@ Alpine.data("chat", () => {
       } catch (error) {
         this.error = error.message;
       }
+    },
+
+    /** 刷新/重新打开记录时，尚未拿到后端编号的占位卡片不能一直等待，标记为提交中断。 */
+    markPendingFailed(record) {
+      record.messages = (record.messages || []).map((message) => {
+        if (!Array.isArray(message.content)) return message;
+        return { ...message, content: message.content.map((part) => part.type === "image_task" && !isRealTaskId(part.task_id) ? { ...part, status: "error", error: "提交中断，请重新生成" } : part) };
+      });
     },
 
     newRecord() {
@@ -911,17 +920,10 @@ Alpine.data("chat", () => {
     },
 
     async submitImage(prompt, model, settings, refs, historyId, turnId) {
-      if (!refs.length) return api("/api/tasks/image-generation", { method: "POST", body: { prompt, history_id: historyId, turn_id: turnId, model, size: sizeOf(settings), n: 1 } });
-      const files = await Promise.all(refs.map((image) => this.draftFile(image)));
-      const form = new FormData();
-      files.forEach((file) => form.append("image", file));
-      form.append("prompt", prompt);
-      if (historyId) form.append("history_id", historyId);
-      if (turnId) form.append("turn_id", turnId);
-      form.append("model", model);
-      form.append("size", sizeOf(settings));
-      form.append("n", 1);
-      return api("/api/tasks/image-edit", { method: "POST", body: form });
+      const body = { prompt, model, size: sizeOf(settings), n: 1, images: refs.map(({ url }) => url) };
+      if (historyId) body.history_id = historyId;
+      if (turnId) body.turn_id = turnId;
+      return api("/api/tasks/image-generation", { method: "POST", body });
     },
 
     async runImageTurn(prompt, model, settings, refs) {
