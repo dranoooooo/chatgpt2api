@@ -586,6 +586,7 @@ Alpine.data("chat", () => {
     recording: false,
     quota: null,
     settings: { ratio: "9:16", count: 3 },
+    promptOpen: {},
     input: "",
     images: [],
     loading: false,
@@ -959,6 +960,20 @@ Alpine.data("chat", () => {
 
     text: (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join(""),
     parts: (message, type) => Array.isArray(message.content) ? message.content.filter((part) => part.type === type) : [],
+
+    promptKey(index) { return `${this.activeId || "new"}-${index}`; },
+    isPromptOpen(index) { return !!this.promptOpen[this.promptKey(index)]; },
+    togglePrompt(index) { const key = this.promptKey(index); this.promptOpen[key] = !this.promptOpen[key]; },
+    isLongPrompt(text) { return Boolean(text) && (text.length > 120 || /\r?\n/.test(text)); },
+    isDuplicatePrompt(message, index) {
+      const current = (this.text(message) || "").trim();
+      if (!current) return false;
+      for (let i = 0; i < index; i++) {
+        const earlier = this.messages[i];
+        if (earlier.role === "user" && (this.text(earlier) || "").trim() === current) return true;
+      }
+      return false;
+    },
 
     openImage(message, part) {
       const done = this.parts(message, "image_task").filter((item) => item.url);

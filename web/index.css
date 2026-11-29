@@ -1482,6 +1482,35 @@ ui-model {
   word-break: break-word;
 }
 
+/* 长提示词默认折叠为 3 行，点“展开全文”查看完整内容 */
+.bubble-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.prompt-toggle {
+  align-self: flex-start;
+  padding: 0 var(--space-1);
+  height: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+/* 每一轮用户提示词上方用横线分隔，方便分辨不同轮次的生图内容 */
+.chat-msg.user {
+  border-top: 1px solid var(--color-border);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+}
+
+.chat-msg.user:first-child {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
 .chat-markdown {
   font-size: var(--text-md);
   line-height: var(--leading-normal);
@@ -1916,25 +1945,35 @@ ui-model {
     grid-template-columns: minmax(0, 240px);
   }
 
-  /* 手机端生图模式：模型、比例张数与发送按钮同一横排，紧凑排列 */
+  /* 手机端生图模式：模型、比例张数、额度与发送按钮同一横排，紧凑排列 */
   .composer-foot {
     flex-wrap: nowrap;
     align-items: center;
+    gap: var(--space-1);
   }
 
   .composer-image-row {
     flex-wrap: nowrap;
     min-width: 0;
+    gap: var(--space-1);
   }
 
   .composer-image-row ui-select {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-width: 0;
   }
 
   .composer-image-row ui-select > button {
     min-width: 0;
+    height: 32px;
+    gap: var(--space-1);
+    padding: 0 var(--space-1) 0 var(--space-2);
     overflow: hidden;
+    font-size: var(--text-xs);
+  }
+
+  .composer-image-row ui-select[icon] > button > span {
+    gap: var(--space-1);
   }
 
   .composer-image-row ui-select > button > span {
@@ -1947,14 +1986,32 @@ ui-model {
     flex: none;
   }
 
+  .composer-image-row .chat-pop-wrap > button {
+    height: 32px;
+    gap: var(--space-1);
+    padding: 0 var(--space-1);
+    font-size: var(--text-xs);
+  }
+
   /* 剩余额度紧跟比例张数按钮，同一横排；手机端只留图标和数字 */
   .composer-image-row .tooltip {
     flex: none;
     gap: var(--space-1);
+    padding: 0 var(--space-1);
+    font-size: var(--text-xs);
   }
 
   .composer-image-row .quota-label {
     display: none;
+  }
+
+  /* 发送按钮与整行垂直居中，固定圆形尺寸，避免被挤高或错位 */
+  .composer-foot > .btn-circle {
+    flex: none;
+    align-self: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
   }
 }
 

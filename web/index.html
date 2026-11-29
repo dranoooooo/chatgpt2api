@@ -316,7 +316,10 @@
                         <span class="text-xs text-subtle num" x-text="$bytes(part.size)"></span>
                       </div>
                     </template>
-                    <div class="bubble" x-show="text(message)" x-text="text(message)"></div>
+                    <div class="bubble" :class="{ 'bubble-clamped': isLongPrompt(text(message)) && !isPromptOpen(index) }" x-show="text(message) && !isDuplicatePrompt(message, index)" x-text="text(message)"></div>
+                    <button type="button" class="btn btn-ghost btn-xs prompt-toggle" x-show="isLongPrompt(text(message)) && !isDuplicatePrompt(message, index)" @click="togglePrompt(index)">
+                      <span x-text="isPromptOpen(index) ? '收起' : '展开全文'"></span>
+                    </button>
                     <template x-if="messages[index + 1]?.image_turn">
                       <div class="row row-xs chat-user-meta">
                         <span class="text-xs text-muted num" x-text="turnMeta(messages[index + 1].image_turn)"></span>
