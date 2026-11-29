@@ -117,6 +117,9 @@ function uid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** 后端真实任务编号是数字；pending-* 是前端占位编号，不能发给 /api/tasks。 */
+const isRealTaskId = (id) => id != null && !String(id).startsWith("pending-");
+
 /** 复制文本。navigator.clipboard 同样只在安全上下文可用，HTTP 访问时退回 execCommand。 */
 async function writeClipboard(text) {
   if (navigator.clipboard?.writeText) {
@@ -944,7 +947,7 @@ Alpine.data("chat", () => {
       try {
         while (!this.gone) {
           // 除已成功的卡片外都纳入对账：前端曾因网络问题误标为失败的卡片，回到会话后仍能从后端拉回真实结果。
-          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success").map((part) => part.task_id);
+          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
           await sleep(2000);
           if (this.gone) break;
@@ -978,9 +981,9 @@ Alpine.data("chat", () => {
       this.error = "";
       const replace = (taskId, part) => this.save(id, { messages: this.loaded[id].messages.map((message, index) => index === messageIndex ? { ...message, content: message.content.map((item) => item.task_id === taskId ? part : item) } : message) });
       try {
-        const previous = (await api(`/api/tasks?ids=${failed.task_id}`)).items[0];
+        const previous = isRealTaskId(failed.task_id) ? (await api(`/api/tasks?ids=${failed.task_id}`)).items[0] : undefined;
         const refs = await Promise.all(turn.references.map((ref) => fromUrl(ref.url, ref.name)));
-        let part = imagePart(await this.submitImage(turn.prompt, turn.model, turn.settings, refs, previous.history_id || previous.id, previous.turn_id || previous.id), failed.index, failed.total, failed.ratio);
+        let part = imagePart(await this.submitImage(turn.prompt, turn.model, turn.settings, refs, previous?.history_id || previous?.id, previous?.turn_id || previous?.id), failed.index, failed.total, failed.ratio);
         await replace(failed.task_id, part);
         while (running(part)) {
           await sleep(2000);

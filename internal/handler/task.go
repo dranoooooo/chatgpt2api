@@ -25,8 +25,8 @@ func (h *TaskHandler) list(c *gin.Context) {
 	for _, value := range splitQuery(c.Query("ids")) {
 		id, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
-			writeError(c, http.StatusBadRequest, errors.New("任务编号格式不正确"))
-			return
+			// 前端占位任务编号（pending-*）还没换成后端真实编号，查询时直接跳过，不按 400 处理。
+			continue
 		}
 		ids = append(ids, id)
 	}
@@ -99,3 +99,4 @@ type ImageGenerationRequest struct {
 	Size      string `json:"size"`
 	Quality   string `json:"quality"`
 }
+//（注：内容由AI生成）
