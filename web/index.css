@@ -1857,6 +1857,64 @@ ui-model {
   .chat-user {
     max-width: 92%;
   }
+
+  /* 手机端输入栏尽量压缩，减少对内容区的占用 */
+  .composer {
+    gap: var(--space-1);
+    padding: var(--space-2);
+  }
+
+  .composer-refs {
+    padding: 0;
+  }
+
+  .composer-chips {
+    gap: var(--space-1);
+    padding: 0;
+  }
+
+  .composer-add {
+    width: 38px;
+    height: 38px;
+    margin: 0;
+  }
+
+  .composer-chip {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* 隐藏“参考素材 N 个”说明行，省出一行高度 */
+  .composer-refs > span {
+    display: none;
+  }
+
+  .composer-input {
+    min-height: 2lh;
+    max-height: 84px;
+    padding: var(--space-1) var(--space-2);
+    font-size: var(--text-md);
+  }
+
+  .composer-foot {
+    gap: var(--space-1);
+  }
+
+  .composer-foot .tab {
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  /* 手机端结果图 3 列横排，一屏看全 3 张 */
+  .chat-tasks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+
+  .chat-tasks.single {
+    grid-template-columns: minmax(0, 240px);
+  }
 }
 
 /* API 文档：左侧吸顶目录 + 右侧内容，整页只保留主内容区一层滚动 */
@@ -2207,3 +2265,4 @@ button.nav-item {
     flex: none;
   }
 }
+/* （注：内容由AI生成） */

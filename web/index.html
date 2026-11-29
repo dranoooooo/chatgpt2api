@@ -320,7 +320,7 @@
                     <template x-if="messages[index + 1]?.image_turn">
                       <div class="row row-xs chat-user-meta">
                         <span class="text-xs text-muted num" x-text="turnMeta(messages[index + 1].image_turn)"></span>
-                        <button type="button" class="btn btn-ghost btn-xs" :disabled="loading" @click="reuseTurn(messages[index + 1].image_turn)"><ui-icon name="sliders-horizontal" class="icon-sm"></ui-icon>复用配置</button>
+                        <button type="button" class="btn btn-ghost btn-xs" @click="reuseTurn(messages[index + 1].image_turn)"><ui-icon name="sliders-horizontal" class="icon-sm"></ui-icon>复用配置</button>
                       </div>
                     </template>
                   </div>

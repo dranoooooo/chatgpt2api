@@ -585,7 +585,7 @@ Alpine.data("chat", () => {
     audio: null,
     recording: false,
     quota: null,
-    settings: { ratio: "1:1", count: 1 },
+    settings: { ratio: "9:16", count: 3 },
     input: "",
     images: [],
     loading: false,
@@ -863,8 +863,7 @@ Alpine.data("chat", () => {
       const assistant = (content) => ({ role: "assistant", content, image_turn: turn });
       try {
         ({ id, messages: base } = await this.begin("image", model, prompt, userContent(prompt, refs), extra));
-        this.input = "";
-        this.images = [];
+        // 发送后保留输入框里的提示词和参考图，便于继续追问/二次生成；刷新页面后参考图不保留。
         const first = await this.submitImage(prompt, model, settings, refs);
         const tasks = [first, ...await Promise.all(Array.from({ length: settings.count - 1 }, () => this.submitImage(prompt, model, settings, refs, first.history_id || first.id, first.turn_id || first.id)))];
         const ids = tasks.map((task) => String(task.id));
@@ -2067,4 +2066,5 @@ window.Alpine = Alpine;
 Alpine.start();
 fetch("/version").then((response) => response.json()).then((data) => Alpine.store("app").version = data.version);
 navigate(location.pathname, true);
+//（注：内容由AI生成）
 
