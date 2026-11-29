@@ -26,22 +26,43 @@ function errorText(value) {
 
 async function send(path, { method = "GET", body, headers = {}, key = session.get()?.key, signal } = {}) {
   const json = body !== undefined && !(body instanceof FormData);
-  const response = await fetch(path, {
-    method,
-    signal,
-    headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(json ? { "Content-Type": "application/json" } : {}), ...headers },
-    body: json ? JSON.stringify(body) : body,
-  });
-  if (response.status === 401 && path !== "/auth/login") {
-    session.clear();
-    location.replace("/login");
-    return new Promise(() => {});
+  const httpMethod = method.toUpperCase();
+  // 查询与对话保存是可安全重试的请求；生图/上传类 POST 不自动重试，避免重复提交。
+  const retryable = httpMethod === "GET" || httpMethod === "PATCH";
+  const retryStatuses = [502, 503, 504, 520];
+  let lastResponse = null;
+  let lastError = null;
+  for (let attempt = 0; attempt < (retryable ? 3 : 1); attempt++) {
+    try {
+      const response = await fetch(path, {
+        method,
+        signal,
+        headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(json ? { "Content-Type": "application/json" } : {}), ...headers },
+        body: json ? JSON.stringify(body) : body,
+      });
+      if (response.status === 401 && path !== "/auth/login") {
+        session.clear();
+        location.replace("/login");
+        return new Promise(() => {});
+      }
+      if (retryable && retryStatuses.includes(response.status) && attempt < 2) {
+        lastResponse = response;
+        await sleep(400 * (attempt + 1));
+        continue;
+      }
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(errorText(payload.detail) || errorText(payload.error) || payload.message || `请求失败（${response.status}）`);
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (!retryable || attempt === 2 || signal?.aborted) throw error;
+      await sleep(400 * (attempt + 1));
+    }
   }
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(errorText(payload.detail) || errorText(payload.error) || payload.message || `请求失败（${response.status}）`);
-  }
-  return response;
+  if (lastResponse) throw new Error(`请求失败（${lastResponse.status}）`);
+  throw lastError;
 }
 
 /** 发送请求并解析 JSON 响应；options 支持 method / body / headers / key / signal。 */
