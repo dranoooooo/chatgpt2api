@@ -1915,6 +1915,47 @@ ui-model {
   .chat-tasks.single {
     grid-template-columns: minmax(0, 240px);
   }
+
+  /* 手机端生图模式：模型、比例张数与发送按钮同一横排，紧凑排列 */
+  .composer-foot {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+
+  .composer-image-row {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .composer-image-row ui-select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .composer-image-row ui-select > button {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .composer-image-row ui-select > button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer-image-row .chat-pop-wrap {
+    flex: none;
+  }
+
+  /* 剩余额度紧跟比例张数按钮，同一横排；手机端只留图标和数字 */
+  .composer-image-row .tooltip {
+    flex: none;
+    gap: var(--space-1);
+  }
+
+  .composer-image-row .quota-label {
+    display: none;
+  }
 }
 
 /* API 文档：左侧吸顶目录 + 右侧内容，整页只保留主内容区一层滚动 */

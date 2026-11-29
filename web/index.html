@@ -445,7 +445,7 @@
                 </template>
 
                 <template x-if="mode === 'image'">
-                  <div class="row row-xs row-wrap">
+                  <div class="row row-xs row-wrap composer-image-row">
                     <ui-select variant="ghost" icon="openai" aria-label="模型" x-model="model">
                       <template x-for="item in imageModels" :key="item"><option :value="item" x-text="item"></option></template>
                     </ui-select>
@@ -476,7 +476,7 @@
                         </div>
                       </div>
                     </div>
-                    <span class="row row-xs text-xs text-muted tooltip" data-tip="可用账号的剩余生图额度" x-show="$store.app.admin"><ui-icon name="coins" class="icon-sm"></ui-icon>剩余 <span class="num" x-text="quota === null ? '—' : $num(quota)"></span></span>
+                    <span class="row row-xs text-xs text-muted tooltip" data-tip="可用账号的剩余生图额度" x-show="$store.app.admin"><ui-icon name="coins" class="icon-sm"></ui-icon><span class="quota-label">剩余</span> <span class="num" x-text="quota === null ? '—' : $num(quota)"></span></span>
                   </div>
                 </template>
 
