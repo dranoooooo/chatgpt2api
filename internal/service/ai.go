@@ -332,7 +332,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	if err != nil {
 		imageErr := newImageError(err)
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
-		return ImageResult{}, true, imageErr
+		return ImageResult{}, false, imageErr
 	}
 	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
 	callLog.Add("图片已保存", map[string]any{"position": index, "url": stored.URL})
