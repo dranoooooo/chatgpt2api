@@ -402,7 +402,7 @@
                 <template x-for="image in images" :key="image.id">
                 <div class="composer-chip">
                   <img :src="image.url" :alt="image.name">
-                  <button type="button" :aria-label="'移除 ' + image.name" @click="images = images.filter((item) => item.id !== image.id)"><ui-icon name="x" class="icon-sm"></ui-icon></button>
+                  <button type="button" :aria-label="'移除 ' + image.name" @click="images = images.filter((item) => item.id !== image.id); saveDraft()"><ui-icon name="x" class="icon-sm"></ui-icon></button>
                 </div>
                 </template>
               </div>
@@ -423,6 +423,7 @@
             </template>
 
             <textarea class="composer-input" rows="4" aria-label="提示词" :placeholder="placeholder" x-model="input" x-show="type !== 'transcription'" :maxlength="type === 'speech' ? 4000 : null"
+                      @input="saveDraft"
                       @keydown.enter="!$event.shiftKey && !$event.isComposing && ($event.preventDefault(), send())"
                       @paste="paste($event)"></textarea>
 

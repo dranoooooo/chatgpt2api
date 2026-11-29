@@ -11,6 +11,13 @@ const session = {
   clear: () => localStorage.removeItem(SESSION_KEY),
 };
 
+const DRAFT_KEY = "chatgpt2api_draft";
+const draft = {
+  get: () => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch { return null; } },
+  set: (value) => localStorage.setItem(DRAFT_KEY, JSON.stringify(value)),
+  clear: () => localStorage.removeItem(DRAFT_KEY),
+};
+
 function errorText(value) {
   if (typeof value === "string") return value;
   if (!value || typeof value !== "object") return "";
@@ -596,6 +603,7 @@ Alpine.data("chat", () => {
     polling: new Set(),
 
     init() {
+      this.restoreDraft();
       api("/v1/models").then((result) => {
         const ids = [...new Set(result.data.map((item) => item.id))];
         this.models = [...new Set(["auto", ...result.data.filter((item) => item.type !== "image").map((item) => item.id)])];
@@ -617,6 +625,35 @@ Alpine.data("chat", () => {
       } catch (error) {
         toast(error.message);
       }
+    },
+
+    /** 草稿持久化：提示词和参考图在刷新、切换会话后仍保留。 */
+    saveDraft() {
+      try {
+        draft.set({ input: this.input, images: this.images.map(({ id, name, url }) => ({ id, name, url })) });
+      } catch { /* 本地存储不足时仅保留在当前页面 */ }
+    },
+
+    restoreDraft() {
+      const saved = draft.get();
+      if (!saved) return;
+      this.input = saved.input || "";
+      this.images = (saved.images || []).map((item) => ({ ...item, file: null }));
+    },
+
+    /** 草稿里的参考图还原成 File：优先用内存中的 File，否则由 data URL 转 Blob。 */
+    async draftFile(image) {
+      if (image.file) return image.file;
+      const blob = await (await fetch(image.url)).blob();
+      return new File([blob], image.name || "reference.png", { type: blob.type || "image/png" });
+    },
+
+    /** 发送后强制滚动到最新一条内容。 */
+    scrollToBottom() {
+      this.$nextTick(() => {
+        const el = document.querySelector(".chat-stream");
+        if (el) el.scrollTop = el.scrollHeight;
+      });
     },
 
     get active() {
@@ -711,6 +748,8 @@ Alpine.data("chat", () => {
       const turn = [{ role: "user", content }];
       if (this.active) {
         const messages = [...this.active.messages, ...turn];
+        // 先在本地追加用户消息，页面立即显示提示词，再后台同步到服务端。
+        this.loaded[this.activeId].messages = messages;
         await this.save(this.activeId, { messages });
         return { id: this.activeId, messages, turn };
       }
@@ -730,6 +769,7 @@ Alpine.data("chat", () => {
           return { id: uid(), name: file.name, url: await readDataUrl(file), file };
         }));
         this.images.push(...images);
+        this.saveDraft();
       } catch (error) {
         this.error = error.message;
       }
@@ -759,6 +799,8 @@ Alpine.data("chat", () => {
         ({ id, messages: base, turn } = await this.begin("chat", this.model, this.input || "图片提问", userContent(this.input, this.images), extra));
         this.input = "";
         this.images = [];
+        this.saveDraft();
+        this.scrollToBottom();
         await api.stream("/v1/responses", { ...body, input: turn }, (event) => {
           if (event.type !== "response.output_text.delta") return;
           output += event.delta;
@@ -781,6 +823,8 @@ Alpine.data("chat", () => {
       try {
         ({ id, messages: base } = await this.begin("speech", voice, input, input, { voice, format }));
         this.input = "";
+        this.saveDraft();
+        this.scrollToBottom();
         const blob = await api.blob("/v1/audio/speech", { method: "POST", body: { input, voice, response_format: format } });
         await this.save(id, { messages: [...base, { role: "assistant", content: [{ type: "audio", url: await readDataUrl(blob), format }] }] });
       } catch (error) {
@@ -844,8 +888,9 @@ Alpine.data("chat", () => {
 
     async submitImage(prompt, model, settings, refs, historyId, turnId) {
       if (!refs.length) return api("/api/tasks/image-generation", { method: "POST", body: { prompt, history_id: historyId, turn_id: turnId, model, size: sizeOf(settings), n: 1 } });
+      const files = await Promise.all(refs.map((image) => this.draftFile(image)));
       const form = new FormData();
-      refs.forEach((image) => form.append("image", image.file));
+      files.forEach((file) => form.append("image", file));
       form.append("prompt", prompt);
       if (historyId) form.append("history_id", historyId);
       if (turnId) form.append("turn_id", turnId);
@@ -861,10 +906,18 @@ Alpine.data("chat", () => {
       this.loading = true;
       this.error = "";
       let id, base, parts = [];
+      let placeholderParts = [];
       const assistant = (content) => ({ role: "assistant", content, image_turn: turn });
       try {
         ({ id, messages: base } = await this.begin("image", model, prompt, userContent(prompt, refs), extra));
-        // 发送后保留输入框里的提示词和参考图，便于继续追问/二次生成；刷新页面后参考图不保留。
+        // 先渲染占位卡片：页面立即出现待生成框，不等后端任务提交返回。
+        placeholderParts = Array.from({ length: settings.count }, (_, i) => ({
+          type: "image_task", task_id: `pending-${uid()}`, index: i + 1, total: settings.count, ratio: settings.ratio, status: "queued", progress: "", error: "", url: null,
+        }));
+        await this.save(id, { messages: [...base, assistant(placeholderParts)], extra });
+        this.scrollToBottom();
+
+        // 发送后保留输入框里的提示词和参考图，便于继续追问/二次生成。
         const first = await this.submitImage(prompt, model, settings, refs);
         const tasks = [first, ...await Promise.all(Array.from({ length: settings.count - 1 }, () => this.submitImage(prompt, model, settings, refs, first.history_id || first.id, first.turn_id || first.id)))];
         const ids = tasks.map((task) => String(task.id));
@@ -873,7 +926,12 @@ Alpine.data("chat", () => {
         await this.poll(id);
       } catch (error) {
         this.error = error.message;
-        if (id) await this.save(id, { messages: [...base, assistant(parts.length ? parts.map((part) => running(part) ? { ...part, status: "error", error: error.message } : part) : `生成失败：${error.message}`)] });
+        // 任务已提交后端后，前端轮询/保存请求失败不应把仍在生成中的卡片误标为失败；
+        // 保留卡片状态，回到会话时由 poll 从后端重新同步真实状态。
+        if (id) {
+          const fallbackParts = parts.length ? parts : placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
+          await this.save(id, { messages: [...base, assistant(fallbackParts)] });
+        }
       } finally {
         this.loading = false;
       }
@@ -885,13 +943,24 @@ Alpine.data("chat", () => {
       this.polling.add(id);
       try {
         while (!this.gone) {
-          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter(running).map((part) => part.task_id);
+          // 除已成功的卡片外都纳入对账：前端曾因网络问题误标为失败的卡片，回到会话后仍能从后端拉回真实结果。
+          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success").map((part) => part.task_id);
           if (!ids.length) break;
           await sleep(2000);
           if (this.gone) break;
-          const found = new Map((await api(`/api/tasks?ids=${ids}`)).items.map((task) => [String(task.id), task]));
+          let found;
+          try {
+            found = new Map((await api(`/api/tasks?ids=${ids.join(",")}`)).items.map((task) => [String(task.id), task]));
+          } catch (pollError) {
+            // 轮询请求被网络/超时打断时不中断整轮，下一轮继续重试；后端任务仍在继续。
+            continue;
+          }
           const messages = this.loaded[id].messages.map((message) => this.parts(message, "image_task").some((part) => found.has(part.task_id)) ? { ...message, content: message.content.map((part) => found.has(part.task_id) ? imagePart(found.get(part.task_id), part.index, part.total, part.ratio) : part) } : message);
-          await this.save(id, { messages });
+          try {
+            await this.save(id, { messages });
+          } catch (saveError) {
+            // 对话记录同步失败不影响下一轮对账。
+          }
         }
         this.loadQuota();
       } catch (error) {
@@ -936,6 +1005,7 @@ Alpine.data("chat", () => {
         this.input = turn.prompt;
         this.model = turn.model;
         this.settings = { ...turn.settings };
+        this.saveDraft();
       } catch (error) {
         this.error = error.message;
       }
