@@ -7,9 +7,10 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
-	"io"
 	"image"
 	"image/png"
+	"io"
+	"log"
 	"mime"
 	"os"
 	"path/filepath"
@@ -40,7 +41,14 @@ type StoredImage struct {
 }
 
 func NewImageService(repo *repository.Repository, config *config.Config) *ImageService {
-	return &ImageService{repo: repo, config: config, root: filepath.Join("data", "images")}
+	// 临时图片目录：优先读环境变量 IMAGE_TMP_DIR，默认 /tmp/images。
+	// /tmp 在平台重启或重新部署后会被清空，图片的长期保存由 Telegram 频道负责。
+	root := strings.TrimSpace(os.Getenv("IMAGE_TMP_DIR"))
+	if root == "" {
+		root = "/tmp/images"
+	}
+	_ = os.MkdirAll(root, 0o755)
+	return &ImageService{repo: repo, config: config, root: root}
 }
 
 func (s *ImageService) Save(ctx context.Context, data []byte, baseURL string) (StoredImage, error) {
@@ -49,32 +57,40 @@ func (s *ImageService) Save(ctx context.Context, data []byte, baseURL string) (S
 	rel := filepath.ToSlash(filepath.Join(now.Format("2006"), now.Format("01"), now.Format("02"), strconvTime(now)+"_"+hex.EncodeToString(digest[:])+".png"))
 	s.notifyTelegram(data, filepath.Base(rel))
 	settings := s.config.Image.Storage
-	local, webdav := settings.Mode != "webdav", settings.Enabled && (settings.Mode == "webdav" || settings.Mode == "both")
+	local := settings.Mode != "webdav"
+	webdav := settings.Enabled && (settings.Mode == "webdav" || settings.Mode == "both")
 	remote := ""
 	if local {
 		path, err := s.path(rel)
 		if err != nil {
-			return StoredImage{}, err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return StoredImage{}, err
-		}
-		if err := os.WriteFile(path, data, 0644); err != nil {
-			return StoredImage{}, err
+			log.Printf("[image] 临时图片路径无效: %v", err)
+			local = false
+		} else {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				// 临时目录不可用不阻断主流程：不再返回错误，避免触发上游重复生图。
+				log.Printf("[image] 临时目录创建失败，跳过本地保存: %v", err)
+				local = false
+			} else if err := os.WriteFile(path, data, 0o644); err != nil {
+				log.Printf("[image] 临时图片写入失败，跳过本地保存: %v", err)
+				local = false
+			}
 		}
 	}
 	if webdav {
 		client := s.webdav()
-		if err := client.MkdirAll(filepath.ToSlash(filepath.Dir(filepath.Join(settings.WebDAVRootPath, rel))), 0755); err != nil {
+		if err := client.MkdirAll(filepath.ToSlash(filepath.Dir(filepath.Join(settings.WebDAVRootPath, rel))), 0o755); err != nil {
 			return StoredImage{}, err
 		}
 		remote = strings.TrimSuffix(settings.WebDAVURL, "/") + "/" + filepath.ToSlash(filepath.Join(settings.WebDAVRootPath, rel))
-		if err := client.Write(filepath.ToSlash(filepath.Join(settings.WebDAVRootPath, rel)), data, 0644); err != nil {
+		if err := client.Write(filepath.ToSlash(filepath.Join(settings.WebDAVRootPath, rel)), data, 0o644); err != nil {
 			return StoredImage{}, err
 		}
 	}
 	width, height := imageSize(data)
-	storage := "local"
+	storage := ""
+	if local {
+		storage = "local"
+	}
 	if webdav {
 		storage = "webdav"
 	}
@@ -135,8 +151,9 @@ func (s *ImageService) Thumbnail(ctx context.Context, rel string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return "", err
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		log.Printf("[image] 缩略图目录创建失败: %v", err)
+		return "", nil
 	}
 	if err := imaging.Save(imaging.Thumbnail(source, 320, 320, imaging.Lanczos), target); err != nil {
 		return "", err
@@ -343,11 +360,11 @@ func (s *ImageService) Sync(ctx context.Context) (map[string]int, error) {
 			item.ID, item.ContentType, item.CreatedAt = current.ID, current.ContentType, current.CreatedAt
 		}
 		remote := filepath.ToSlash(filepath.Join(s.config.Image.Storage.WebDAVRootPath, file.rel))
-		if err := client.MkdirAll(filepath.Dir(remote), 0755); err != nil {
+		if err := client.MkdirAll(filepath.Dir(remote), 0o755); err != nil {
 			failed++
 			continue
 		}
-		if err := client.Write(remote, data, 0644); err != nil {
+		if err := client.Write(remote, data, 0o644); err != nil {
 			failed++
 			continue
 		}
@@ -367,7 +384,7 @@ func (s *ImageService) TestWebDAV() map[string]any {
 	}
 	client := s.webdav()
 	path := filepath.ToSlash(filepath.Join(s.config.Image.Storage.WebDAVRootPath, ".chatgpt2api_webdav_test.txt"))
-	err := client.Write(path, []byte("chatgpt2api webdav test\n"), 0644)
+	err := client.Write(path, []byte("chatgpt2api webdav test\n"), 0o644)
 	if err == nil {
 		err = client.Remove(path)
 	}
@@ -378,7 +395,10 @@ func (s *ImageService) TestWebDAV() map[string]any {
 }
 
 func (s *ImageService) Stats() (map[string]any, error) {
-	os.MkdirAll(s.root, 0755)
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		log.Printf("[image] 临时目录不可用，返回空统计: %v", err)
+		return map[string]any{"disk_total_mb": 0, "disk_used_mb": 0, "disk_free_mb": 0, "image_count": 0, "image_size_mb": 0, "image_size_bytes": 0}, nil
+	}
 	total, free, err := diskUsage(s.root)
 	if err != nil {
 		return nil, err
@@ -416,7 +436,7 @@ func (s *ImageService) Compress() (map[string]int64, error) {
 		buffer := bytes.NewBuffer(nil)
 		encoder := png.Encoder{CompressionLevel: png.BestCompression}
 		if encoder.Encode(buffer, source) == nil && buffer.Len() < len(data) {
-			os.WriteFile(path, buffer.Bytes(), 0644)
+			os.WriteFile(path, buffer.Bytes(), 0o644)
 			saved += int64(len(data) - buffer.Len())
 			count++
 		}
@@ -464,8 +484,9 @@ func (s *ImageService) Cleanup(ctx context.Context, targetMB int64, dryRun bool)
 	return map[string]any{"removed": removed, "freed_mb": freed / 1024 / 1024, "target_free_mb": targetMB, "current_free_mb": free + freed/1024/1024, "done": free+freed/1024/1024 >= targetMB, "dry_run": dryRun}, nil
 }
 func (s *ImageService) CleanupExpired(ctx context.Context) error {
-	if err := os.MkdirAll(s.root, 0755); err != nil {
-		return err
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		log.Printf("[image] 临时目录不可用，跳过过期清理: %v", err)
+		return nil
 	}
 	cutoffTime := time.Now().Add(-time.Duration(s.config.Image.RetentionDays) * 24 * time.Hour)
 	err := filepath.Walk(s.root, func(path string, info os.FileInfo, err error) error {
@@ -518,8 +539,9 @@ type localImage struct {
 }
 
 func (s *ImageService) localImages() ([]localImage, error) {
-	if err := os.MkdirAll(s.root, 0755); err != nil {
-		return nil, err
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		log.Printf("[image] 临时目录不可用，跳过本地扫描: %v", err)
+		return nil, nil
 	}
 	items := []localImage{}
 	err := filepath.Walk(s.root, func(path string, info os.FileInfo, err error) error {
