@@ -19,6 +19,7 @@ func NewAccountHandler(service *service.AccountService) *AccountHandler {
 func (h *AccountHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/accounts", h.list)
 	router.GET("/accounts/summary", h.summary)
+	router.GET("/accounts/export", h.exportAccounts)
 	router.POST("/accounts", h.add)
 	router.DELETE("/accounts", h.delete)
 	router.POST("/accounts/update", h.update)
@@ -37,6 +38,20 @@ func (h *AccountHandler) list(c *gin.Context) {
 		responses = append(responses, toAccountResponse(item))
 	}
 	c.JSON(http.StatusOK, gin.H{"items": responses, "total": total, "page": page, "page_size": pageSize, "types": types})
+}
+
+func (h *AccountHandler) exportAccounts(c *gin.Context) {
+	items, _, _, err := h.service.List(c.Request.Context(), 1, 1000000, "", "", "")
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, err)
+		return
+	}
+	responses := make([]AccountRequest, 0, len(items))
+	for _, item := range items {
+		responses = append(responses, toAccountResponse(item).AccountRequest)
+	}
+	c.Header("Content-Disposition", `attachment; filename="accounts.json"`)
+	c.JSON(http.StatusOK, responses)
 }
 
 func (h *AccountHandler) summary(c *gin.Context) {
@@ -191,3 +206,4 @@ type UpdateAccountRequest struct {
 	Quota       *int    `json:"quota"`
 	Proxy       *string `json:"proxy"`
 }
+//（注：内容由AI生成）

@@ -25,6 +25,7 @@ type Config struct {
 	Image          ImageSettings   `yaml:"image" json:"image"`
 	ProxyRuntime   ProxyRuntime    `yaml:"proxy_runtime" json:"proxy_runtime"`
 	Cache          CacheSettings   `yaml:"chat_completion_cache" json:"chat_completion_cache"`
+	AccountBackup  AccountBackupSettings `yaml:"account_backup" json:"account_backup"`
 	MaxUploadMB    int64           `yaml:"max_upload_mb" json:"max_upload_mb"`
 	Port           string          `yaml:"-" json:"-"`
 	Bind           string          `yaml:"-" json:"-"`
@@ -84,6 +85,12 @@ type ClearanceSettings struct {
 	RefreshInterval int    `yaml:"refresh_interval" json:"refresh_interval"`
 }
 
+type AccountBackupSettings struct {
+	Repo  string `yaml:"repo" json:"repo"`
+	Path  string `yaml:"path" json:"path"`
+	Token string `yaml:"token" json:"-"`
+}
+
 type CacheSettings struct {
 	Enabled                bool `yaml:"enabled" json:"enabled"`
 	TTLSeconds             int  `yaml:"ttl_seconds" json:"ttl_seconds"`
@@ -114,6 +121,12 @@ func Load(path string) (*Config, error) {
 	cfg.DatabaseURL = os.Getenv("DATABASE_URL")
 	if cfg.DatabaseURL == "" {
 		cfg.DatabaseURL = "sqlite:///" + filepath.Join("data", "chatgpt2api.db")
+	}
+	cfg.AccountBackup.Repo = strings.TrimSpace(os.Getenv("ACCOUNT_BACKUP_REPO"))
+	cfg.AccountBackup.Path = strings.TrimSpace(os.Getenv("ACCOUNT_BACKUP_PATH"))
+	cfg.AccountBackup.Token = strings.TrimSpace(os.Getenv("ACCOUNT_BACKUP_TOKEN"))
+	if cfg.AccountBackup.Path == "" {
+		cfg.AccountBackup.Path = "accounts.json"
 	}
 	if value := os.Getenv("CHATGPT2API_AUTH_KEY"); value != "" {
 		cfg.APIKey = value
@@ -292,4 +305,5 @@ func preserveClearance(current any, incoming any) any {
 	delete(clearance, "has_cf_clearance")
 	return next
 }
+//（注：内容由AI生成）
 

@@ -17,7 +17,7 @@ func TestImageTokenFailsFastWithoutAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repo.Close()
-	accounts := NewAccountService(repo, NewProxyService(&config.Config{}))
+	accounts := NewAccountService(repo, NewProxyService(&config.Config{}), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -28,3 +28,4 @@ func TestImageTokenFailsFastWithoutAccounts(t *testing.T) {
 		t.Fatalf("ImageToken waited %s without accounts", elapsed)
 	}
 }
+//（注：内容由AI生成）

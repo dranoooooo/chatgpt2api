@@ -22,12 +22,13 @@ import (
 const codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
 type AccountService struct {
-	repo  *repository.Repository
-	proxy *ProxyService
+	repo    *repository.Repository
+	proxy   *ProxyService
+	backup  *AccountBackup
 }
 
-func NewAccountService(repo *repository.Repository, proxy *ProxyService) *AccountService {
-	return &AccountService{repo: repo, proxy: proxy}
+func NewAccountService(repo *repository.Repository, proxy *ProxyService, backup *AccountBackup) *AccountService {
+	return &AccountService{repo: repo, proxy: proxy, backup: backup}
 }
 
 func (s *AccountService) List(ctx context.Context, page int, pageSize int, query string, accountType string, status string) ([]repository.Account, int64, []string, error) {
@@ -66,6 +67,7 @@ func (s *AccountService) Add(ctx context.Context, items []repository.Account) (i
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
+	s.backup.MarkDirty()
 	refreshed, refreshErrors := s.Refresh(ctx, itemTokens(items))
 	return added, skipped, refreshed, refreshErrors, nil
 }
@@ -75,11 +77,19 @@ func (s *AccountService) Delete(ctx context.Context, tokens []string) (int64, er
 	for _, token := range tokens {
 		emails = append(emails, tokenEmail(token))
 	}
-	return s.repo.DeleteAccounts(ctx, emails)
+	count, err := s.repo.DeleteAccounts(ctx, emails)
+	if err == nil {
+		s.backup.MarkDirty()
+	}
+	return count, err
 }
 
 func (s *AccountService) Update(ctx context.Context, token string, values map[string]any) (repository.Account, error) {
-	return s.repo.UpdateAccount(ctx, tokenEmail(token), values)
+	account, err := s.repo.UpdateAccount(ctx, tokenEmail(token), values)
+	if err == nil {
+		s.backup.MarkDirty()
+	}
+	return account, err
 }
 
 func (s *AccountService) Summary(ctx context.Context) (map[string]int64, error) {
@@ -177,6 +187,7 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 
 func (s *AccountService) ReleaseImageToken(ctx context.Context, token string, success bool) {
 	s.repo.ReleaseImageAccount(ctx, tokenEmail(token), success, time.Now().UTC().Format(time.RFC3339))
+	s.backup.MarkDirty()
 }
 
 func (s *AccountService) Refresh(ctx context.Context, tokens []string) (int, []map[string]string) {
@@ -316,6 +327,7 @@ func (s *AccountService) refreshToken(ctx context.Context, item repository.Accou
 		s.recordRefreshError(ctx, item.AccessToken, err.Error())
 		return item.AccessToken, err
 	}
+	s.backup.MarkDirty()
 	return newToken, nil
 }
 
@@ -356,7 +368,11 @@ func (s *AccountService) remoteInfo(ctx context.Context, token string) (reposito
 		item.Status = "正常"
 	}
 	item.LastError = nil
-	return s.repo.UpdateAccount(ctx, email, map[string]any{"quota": item.Quota, "remaining": item.Remaining, "reset_after": item.ResetAfter, "status": item.Status, "last_error": nil})
+	updated, err := s.repo.UpdateAccount(ctx, email, map[string]any{"quota": item.Quota, "remaining": item.Remaining, "reset_after": item.ResetAfter, "status": item.Status, "last_error": nil})
+	if err == nil {
+		s.backup.MarkDirty()
+	}
+	return updated, err
 }
 
 func itemTokens(items []repository.Account) []string {
@@ -545,3 +561,4 @@ func applyTokenClaims(item *repository.Account) error {
 	}
 	return nil
 }
+//（注：内容由AI生成）

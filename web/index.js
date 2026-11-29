@@ -1273,6 +1273,15 @@ Alpine.data("accounts", () => {
       this.imp = { open: true, method: "menu", tokens: "", session: "", codex: "", email: "", oauth: null, callback: "", starting: false, submitting: false };
     },
 
+    async exportAccounts() {
+      try {
+        const blob = await api.blob("/api/accounts/export");
+        saveBlob(blob, "accounts.json");
+      } catch (error) {
+        toast(error.message);
+      }
+    },
+
     gotoSource(tab) {
       this.imp.open = false;
       this.tab = tab;

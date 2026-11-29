@@ -518,6 +518,7 @@
           <button type="button" class="btn btn-sm" @click="loadModels()"><ui-icon name="list-tree" class="icon-sm"></ui-icon>可用模型</button>
           <button type="button" class="btn btn-sm" :disabled="busy === 'quota' || !summary?.total" @click="queryAll()"><ui-icon name="coins" class="icon-sm" x-show="busy !== 'quota'"></ui-icon><span class="loading loading-spinner loading-xs" x-show="busy === 'quota'"></span>查询全部额度</button>
           <button type="button" class="btn btn-sm" :disabled="loading" @click="loadAccounts()"><ui-icon name="refresh-cw" class="icon-sm" :class="{ spin: loading }"></ui-icon>刷新</button>
+          <button type="button" class="btn btn-sm" :disabled="loading || !summary?.total" @click="exportAccounts()"><ui-icon name="download" class="icon-sm"></ui-icon>导出账号</button>
           <button type="button" class="btn btn-sm btn-primary" @click="openImport()"><ui-icon name="upload" class="icon-sm"></ui-icon>导入</button>
         </div>
         <div class="row" x-show="tab !== 'accounts'" x-cloak>

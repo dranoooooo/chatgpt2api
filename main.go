@@ -30,7 +30,8 @@ func main() {
 	}
 	defer repo.Close()
 	proxyService := service.NewProxyService(cfg)
-	accountService := service.NewAccountService(repo, proxyService)
+	accountBackup := service.NewAccountBackup(repo, cfg)
+	accountService := service.NewAccountService(repo, proxyService, accountBackup)
 	imageService := service.NewImageService(repo, cfg)
 	logService := service.NewLogService(repo)
 	conversationService := service.NewConversationService(repo)
@@ -68,8 +69,9 @@ func main() {
 	engine.NoRoute(handler.Static("web"))
 	repo.FailRunningTasks(context.Background(), time.Now().UTC())
 	repo.ResetAccountImageInflight(context.Background())
+	accountBackup.LoadRemote(context.Background())
 
-	scheduler := service.NewScheduler(accountService, imageService, taskService, logService, cfg)
+	scheduler := service.NewScheduler(accountService, imageService, taskService, logService, cfg, accountBackup)
 	scheduler.Run(ctx)
 	server := &http.Server{Addr: net.JoinHostPort(cfg.Bind, cfg.Port), Handler: engine, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -82,3 +84,4 @@ func main() {
 		log.Fatal(err)
 	}
 }
+//（注：内容由AI生成）
