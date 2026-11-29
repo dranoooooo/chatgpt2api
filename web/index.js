@@ -601,8 +601,8 @@ Alpine.data("chat", () => {
     formats: [["mp3", "MP3"], ["opus", "Opus"], ["aac", "AAC"], ["flac", "FLAC"], ["wav", "WAV"]],
     ratios,
     progressLabels,
-    mode: "chat",
-    type: "chat",
+    mode: "image",
+    type: "image",
     list: [],
     loaded: {},
     activeId: null,
@@ -632,6 +632,7 @@ Alpine.data("chat", () => {
         const ids = [...new Set(result.data.map((item) => item.id))];
         this.models = [...new Set(["auto", ...result.data.filter((item) => item.type !== "image").map((item) => item.id)])];
         this.imageModels = result.data.filter((item) => item.type === "image").map((item) => item.id);
+        if (this.type === "image") this.model = this.imageModels[0] || "auto";
       }).catch((error) => this.error = error.message);
       api("/api/conversations").then((result) => this.list = result).catch((error) => this.error = error.message);
       this.loadQuota();
@@ -724,6 +725,8 @@ Alpine.data("chat", () => {
       try {
         this.loaded[id] = await api(`/api/conversations/${id}`);
         this.markPendingFailed(this.loaded[id]);
+        const recordMode = creationModes.find((item) => item.types.includes(this.loaded[id].type))?.value;
+        if (recordMode) this.setMode(recordMode);
         this.activeId = id;
         this.error = "";
         this.sideOpen = false;
@@ -969,11 +972,12 @@ Alpine.data("chat", () => {
       this.polling.add(id);
       try {
         while (!this.gone) {
+          if (this.activeId !== id) break;
           // 除已成功的卡片外都纳入对账：前端曾因网络问题误标为失败的卡片，回到会话后仍能从后端拉回真实结果。
           const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
           await sleep(2000);
-          if (this.gone) break;
+          if (this.gone || this.activeId !== id) break;
           let found;
           try {
             found = new Map((await api(`/api/tasks?ids=${ids.join(",")}`)).items.map((task) => [String(task.id), task]));
@@ -990,7 +994,8 @@ Alpine.data("chat", () => {
         }
         this.loadQuota();
       } catch (error) {
-        this.error = error.message;
+        // 离开会话后后台轮询报错不打断当前页面。
+        if (this.activeId === id) this.error = error.message;
       } finally {
         this.polling.delete(id);
       }
