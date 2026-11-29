@@ -561,4 +561,3 @@ func applyTokenClaims(item *repository.Account) error {
 	}
 	return nil
 }
-//（注：内容由AI生成）

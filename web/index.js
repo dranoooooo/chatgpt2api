@@ -1,6 +1,6 @@
-import Alpine from "alpinejs";
-import dayjs from "dayjs";
-import { EventSourceParserStream } from "eventsource-parser/stream";
+import Alpine from "/vendor/alpine.esm.js";
+import dayjs from "/vendor/dayjs.esm.js";
+import { EventSourceParserStream } from "/vendor/eventsource-stream.esm.js";
 
 /* ---------- 请求与登录态 ---------- */
 const SESSION_KEY = "chatgpt2api_session";
@@ -169,7 +169,7 @@ async function copyText(text, el) {
 let markdownLib;
 /** Markdown 渲染：按需加载 marked 与 DOMPurify。 */
 async function markdown(text) {
-  markdownLib ??= Promise.all([import("marked"), import("dompurify")]);
+  markdownLib ??= Promise.all([import("/vendor/marked.esm.js"), import("/vendor/dompurify.esm.js")]);
   const [{ marked }, { default: purify }] = await markdownLib;
   return purify.sanitize(marked.parse(text, { breaks: true }));
 }
@@ -502,7 +502,7 @@ Alpine.data("overview", () => {
     },
 
     async drawChart() {
-      const { default: Chart } = await import("chart.js/auto");
+      const { default: Chart } = await import("https://cdn.jsdelivr.net/npm/chart.js@4.6.1/auto/+esm");
       await this.$nextTick();
       const style = getComputedStyle(document.documentElement);
       const token = (name) => style.getPropertyValue(name).trim();
@@ -2163,5 +2163,4 @@ window.Alpine = Alpine;
 Alpine.start();
 fetch("/version").then((response) => response.json()).then((data) => Alpine.store("app").version = data.version);
 navigate(location.pathname, true);
-//（注：内容由AI生成）
 

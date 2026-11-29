@@ -28,4 +28,3 @@ func TestImageTokenFailsFastWithoutAccounts(t *testing.T) {
 		t.Fatalf("ImageToken waited %s without accounts", elapsed)
 	}
 }
-//（注：内容由AI生成）

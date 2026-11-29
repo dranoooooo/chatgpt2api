@@ -206,4 +206,3 @@ type UpdateAccountRequest struct {
 	Quota       *int    `json:"quota"`
 	Proxy       *string `json:"proxy"`
 }
-//（注：内容由AI生成）

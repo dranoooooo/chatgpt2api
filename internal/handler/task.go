@@ -99,4 +99,3 @@ type ImageGenerationRequest struct {
 	Size      string `json:"size"`
 	Quality   string `json:"quality"`
 }
-//（注：内容由AI生成）
