@@ -273,7 +273,7 @@
                 <ui-icon :name="recordIcons[item.type]" class="icon-sm text-subtle"></ui-icon>
                 <span class="truncate" x-text="item.title"></span>
               </button>
-              <button type="button" class="btn btn-ghost btn-xs btn-square chat-item-delete tooltip tooltip-left" data-tip="删除" aria-label="删除" :disabled="loading" @click="remove(item)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
+              <button type="button" class="btn btn-ghost btn-xs btn-square chat-item-delete tooltip tooltip-left" data-tip="删除" aria-label="删除" :disabled="removing" @click="remove(item)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
             </div>
           </template>
           <div class="empty" x-show="!list.length"><ui-icon name="history"></ui-icon>暂无记录</div>
@@ -319,6 +319,9 @@
 
                 <template x-if="message.role === 'assistant'">
                   <div class="vstack vstack-md">
+                    <div class="row row-end">
+                      <button type="button" class="btn btn-ghost btn-xs btn-square btn-plain tooltip tooltip-left text-danger" data-tip="删除这一轮" aria-label="删除这一轮" @click="removeTurn(index)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
+                    </div>
                     <template x-for="part in parts(message, 'audio')" :key="part.url.length">
                       <audio controls class="chat-audio" :src="part.url"></audio>
                     </template>
@@ -1434,12 +1437,12 @@
               </div>
               <template x-for="item in imageNumbers" :key="item.key">
                 <div class="setting-row">
-                  <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p></div>
+                  <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p><p class="setting-desc mono" x-show="item.env" x-text="'环境变量：' + item.env"></p></div>
                   <label class="input input-sm"><input type="number" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
                 </div>
               </template>
               <div class="setting-row">
-                <div class="setting-text"><div class="setting-name">任务结束后移除本地对话</div><p class="setting-desc">图片任务完成、失败或超时后，隐藏对应的对话记录。</p></div>
+                <div class="setting-text"><div class="setting-name">任务结束后移除本地对话</div><p class="setting-desc">图片任务完成、失败或超时后，隐藏对应的对话记录。</p><p class="setting-desc mono">环境变量：REMOVE_CONVERSATION_AFTER_RESULT</p></div>
                 <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff"><button type="button" class="tab" :class="{ 'tab-active': config.remove_conversation_after_result === value }" @click="config.remove_conversation_after_result = value" x-text="label"></button></template></div>
               </div>
             </div>
@@ -1534,7 +1537,7 @@
               </div>
               <template x-for="item in clearanceNumbers" :key="item.key">
                 <div class="setting-row">
-                  <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p></div>
+                  <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p><p class="setting-desc mono" x-show="item.env" x-text="'环境变量：' + item.env"></p></div>
                   <label class="input input-sm"><input type="number" x-model.number="config.proxy_runtime.clearance[item.key]" :disabled="!config.proxy_runtime.enabled || config.proxy_runtime.clearance.mode === 'none'"><span class="text-subtle">秒</span></label>
                 </div>
               </template>

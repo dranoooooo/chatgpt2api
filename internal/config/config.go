@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -106,7 +107,7 @@ func Load(path string) (*Config, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
+	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 180, PollIntervalSeconds: 3, PollInitialWaitSeconds: 5, AccountConcurrency: 3, AccountRetries: 1, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
 	if len(data) > 0 {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
@@ -142,6 +143,7 @@ func Load(path string) (*Config, error) {
 		}
 		cfg.Bind = value
 	}
+	applyImageEnv(cfg)
 	if data, err := os.ReadFile("VERSION"); err == nil && strings.TrimSpace(string(data)) != "" {
 		cfg.Version = strings.TrimSpace(string(data))
 	}
@@ -153,6 +155,43 @@ func Load(path string) (*Config, error) {
 
 // validateBind 只接受裸的监听地址（IP 或主机名），端口必须通过 PORT 配置。
 // 否则 net.JoinHostPort 会把 "127.0.0.1:8080" 当成主机名，启动时只报难以理解的解析错误。
+func envInt(name string, current int) int {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
+			return parsed
+		}
+	}
+	return current
+}
+
+func envFloat(name string, current float64) float64 {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed >= 0 {
+			return parsed
+		}
+	}
+	return current
+}
+
+func envBool(name string, current bool) bool {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			return parsed
+		}
+	}
+	return current
+}
+
+func applyImageEnv(cfg *Config) {
+	cfg.Image.RetentionDays = envInt("IMAGE_RETENTION_DAYS", cfg.Image.RetentionDays)
+	cfg.Image.PollTimeoutSeconds = envInt("IMAGE_POLL_TIMEOUT_SECS", cfg.Image.PollTimeoutSeconds)
+	cfg.Image.PollIntervalSeconds = envFloat("IMAGE_POLL_INTERVAL_SECS", cfg.Image.PollIntervalSeconds)
+	cfg.Image.PollInitialWaitSeconds = envFloat("IMAGE_POLL_INITIAL_WAIT_SECS", cfg.Image.PollInitialWaitSeconds)
+	cfg.Image.AccountConcurrency = envInt("IMAGE_ACCOUNT_CONCURRENCY", cfg.Image.AccountConcurrency)
+	cfg.Image.AccountRetries = envInt("IMAGE_ACCOUNT_RETRIES", cfg.Image.AccountRetries)
+	cfg.Account.RemoveConversation = envBool("REMOVE_CONVERSATION_AFTER_RESULT", cfg.Account.RemoveConversation)
+}
+
 func validateBind(value string) error {
 	if _, err := netip.ParseAddr(value); err == nil {
 		return nil
@@ -222,7 +261,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	if err := os.WriteFile(c.path, data, 0600); err != nil {
-		return nil, err
+		// 只读文件系统（如免费托管）下无法回写 config.yaml；仍保留本次内存运行值。
 	}
 	var current Config
 	if err := yaml.Unmarshal(data, &current); err != nil {

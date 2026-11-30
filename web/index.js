@@ -621,6 +621,8 @@ Alpine.data("chat", () => {
     input: "",
     images: [],
     loading: false,
+    imageActive: 0,
+    removing: false,
     error: "",
     sideOpen: false,
     gone: false,
@@ -694,7 +696,8 @@ Alpine.data("chat", () => {
     },
 
     get canSend() {
-      if (this.loading) return false;
+      // 生图允许连续提交；聊天/语音仍等待当前请求结束，避免流消息互相覆盖。
+      if (this.mode !== "image" && this.loading) return false;
       if (this.mode === "chat") return this.input || this.images.length;
       if (this.type === "transcription") return Boolean(this.audio);
       return this.input;
@@ -751,14 +754,41 @@ Alpine.data("chat", () => {
     },
 
     async remove(item) {
-      if (!await confirmDialog({ title: "删除记录", text: `确定删除「${item.title}」吗？`, ok: "删除" })) return;
+      if (!await confirmDialog({ title: "删除记录", text: `确定删除「${item.title}」吗？生成中的任务会在后端继续跑完，但不再显示在本面板。`, ok: "删除" })) return;
+      this.removing = true;
       try {
         await api(`/api/conversations/${item.id}`, { method: "DELETE" });
         this.list = this.list.filter((entry) => entry.id !== item.id);
         if (this.activeId === item.id) this.activeId = null;
       } catch (error) {
         toast(error.message);
+      } finally {
+        this.removing = false;
       }
+    },
+
+    /** 删除一轮：用户提示词连同最近一条 assistant 结果一起移除。 */
+    async removeTurn(index) {
+      const record = this.active;
+      if (!record || !Array.isArray(record.messages)) return;
+      const messages = [...record.messages];
+      const message = messages[index];
+      if (!message) return;
+      let start = index;
+      let end = index;
+      if (message.role === "user") {
+        start = index;
+        if (messages[index + 1]?.role === "assistant") end = index + 1;
+      } else {
+        if (index > 0 && messages[index - 1]?.role === "user") start = index - 1;
+        end = index;
+      }
+      if (!await confirmDialog({ title: "删除这一轮", text: "确定删除这一轮提示词和结果吗？", ok: "删除" })) return;
+      const next = messages.filter((_, i) => i < start || i > end);
+      record.messages = next;
+      await this.save(record.id, { messages: next });
+      this.list = this.list.map((entry) => entry.id === record.id ? { ...entry, messages: next } : entry);
+    },
     },
 
     async clearAll() {
@@ -932,6 +962,7 @@ Alpine.data("chat", () => {
     async runImageTurn(prompt, model, settings, refs) {
       const turn = { prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url }) => ({ id, name, url })) };
       const extra = { image_settings: turn.settings };
+      this.imageActive++;
       this.loading = true;
       this.error = "";
       let id, base, parts = [];
@@ -962,7 +993,8 @@ Alpine.data("chat", () => {
           await this.save(id, { messages: [...base, assistant(fallbackParts)] });
         }
       } finally {
-        this.loading = false;
+        this.imageActive--;
+        this.loading = this.imageActive > 0;
       }
     },
 
@@ -1842,7 +1874,7 @@ Alpine.data("logs", () => {
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_account_concurrency", "image_account_retries", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -1862,10 +1894,12 @@ Alpine.data("settings", () => ({
   egressModes: [["direct", "直连"], ["single_proxy", "单代理 / WARP"]],
   clearanceModes: [["none", "不启用"], ["manual", "手动 Cookie"], ["flaresolverr", "FlareSolverr"]],
   imageNumbers: [
-    { key: "image_retention_days", label: "图片保留时间", desc: "超过该天数的生成图片会被自动清理。", unit: "天" },
-    { key: "image_poll_timeout_secs", label: "图片轮询超时", desc: "等待单次图片生成结果的最长时间。", unit: "秒" },
-    { key: "image_account_concurrency", label: "单账号图片并发", desc: "同一账号同时进行的图片任务数量上限。", unit: "个" },
-    { key: "image_account_retries", label: "失败换号重试", desc: "生图失败（内容违规除外）时更换账号重试的次数，0 为不重试。", unit: "次" },
+    { key: "image_retention_days", label: "图片保留时间", desc: "超过该天数的生成图片会被自动清理。", unit: "天", env: "IMAGE_RETENTION_DAYS" },
+    { key: "image_poll_timeout_secs", label: "图片轮询超时", desc: "等待单次图片生成结果的最长时间。", unit: "秒", env: "IMAGE_POLL_TIMEOUT_SECS" },
+    { key: "image_poll_initial_wait_secs", label: "首次等待", desc: "提交后先等待多久再开始轮询上游图片。", unit: "秒", env: "IMAGE_POLL_INITIAL_WAIT_SECS" },
+    { key: "image_poll_interval_secs", label: "轮询间隔", desc: "出图后每隔多久向上游查询一次结果。", unit: "秒", env: "IMAGE_POLL_INTERVAL_SECS" },
+    { key: "image_account_concurrency", label: "单账号图片并发", desc: "同一账号同时进行的图片任务数量上限。", unit: "个", env: "IMAGE_ACCOUNT_CONCURRENCY" },
+    { key: "image_account_retries", label: "失败换号重试", desc: "生图失败（内容违规除外）时更换账号重试的次数，0 为不重试。", unit: "次", env: "IMAGE_ACCOUNT_RETRIES" },
   ],
   clearanceNumbers: [
     { key: "timeout_sec", label: "获取超时", desc: "单次获取通行凭证允许等待的最长时间。" },
