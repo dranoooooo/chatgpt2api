@@ -567,6 +567,8 @@ const progressLabels = { getting_account: "确认可用账号", uploading: "上�
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
 const running = (part) => part.status === "queued" || part.status === "running";
 const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, url: task.results[0]?.url, error: task.error });
+const thumbUrl = (url) => url && url.includes("/images/") ? url.replace("/images/", "/image-thumbnails/") : url;
+const sameImagePart = (a, b) => Boolean(a && b) && a.task_id === b.task_id && a.status === b.status && a.url === b.url && a.progress === b.progress && a.error === b.error;
 const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
 const sizeOf = (settings) => settings.ratio === "auto" ? "auto" : ratios.find(([value]) => value === settings.ratio).slice(1, 3).join("x");
 const fromUrl = async (url, name) => ({ id: uid(), name, url, file: await urlToFile(url, name) });
@@ -1025,7 +1027,7 @@ Alpine.data("chat", () => {
           // 除已成功的卡片外都纳入对账：前端曾因网络问题误标为失败的卡片，回到会话后仍能从后端拉回真实结果。
           const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
-          await sleep(2000);
+          await sleep(1000);
           if (this.gone || this.activeId !== id) break;
           let found;
           try {
@@ -1034,11 +1036,23 @@ Alpine.data("chat", () => {
             // 轮询请求被网络/超时打断时不中断整轮，下一轮继续重试；后端任务仍在继续。
             continue;
           }
-          const messages = this.loaded[id].messages.map((message) => this.parts(message, "image_task").some((part) => found.has(part.task_id)) ? { ...message, content: message.content.map((part) => found.has(part.task_id) ? imagePart(found.get(part.task_id), part.index, part.total, part.ratio) : part) } : message);
-          try {
-            await this.save(id, { messages });
-          } catch (saveError) {
-            // 对话记录同步失败不影响下一轮对账。
+          let changed = false;
+          const messages = this.loaded[id].messages.map((message) => {
+            const oldParts = this.parts(message, "image_task");
+            if (!oldParts.some((part) => found.has(part.task_id))) return message;
+            return { ...message, content: message.content.map((part) => {
+              if (!found.has(part.task_id)) return part;
+              const next = imagePart(found.get(part.task_id), part.index, part.total, part.ratio);
+              if (!sameImagePart(part, next)) changed = true;
+              return next;
+            }) };
+          });
+          if (changed) {
+            try {
+              await this.save(id, { messages });
+            } catch (saveError) {
+              // 对话记录同步失败不影响下一轮对账。
+            }
           }
         }
         this.loadQuota();
@@ -1142,6 +1156,7 @@ Alpine.data("chat", () => {
     },
 
     lightbox,
+    thumbUrl,
 
     /** 停留在底部时跟随新内容滚动，切换记录后直接定位到底部。 */
     follow(el) {

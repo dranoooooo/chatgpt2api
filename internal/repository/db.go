@@ -52,7 +52,11 @@ func Open(databaseURL string) (*Repository, error) {
 		return nil, err
 	}
 	sqlDB.SetConnMaxLifetime(time.Hour)
-	if !strings.HasPrefix(databaseURL, "sqlite:///") {
+	if strings.HasPrefix(databaseURL, "sqlite:///") {
+		// 免费托管只有轻量读写，限制 SQLite 连接数，避免 WAL 写入互相等待。
+		sqlDB.SetMaxOpenConns(2)
+		sqlDB.SetMaxIdleConns(1)
+	} else {
 		sqlDB.SetMaxOpenConns(50)
 		sqlDB.SetMaxIdleConns(10)
 	}
@@ -64,6 +68,15 @@ func Open(databaseURL string) (*Repository, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	for _, statement := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_conversations_owner_updated ON conversations(owner_id, updated_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_tasks_owner_status_updated ON tasks(owner_id, status, updated_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_files_kind_date ON files(kind, date DESC)",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			return nil, err
+		}
 	}
 	return &Repository{db: db}, nil
 }

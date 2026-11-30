@@ -10,7 +10,7 @@ import (
 	"github.com/basketikun/chatgpt2api/internal/repository"
 )
 
-const maxActiveTasks = 10
+const maxActiveTasks = 20
 
 var ErrTooManyTasks = errors.New("进行中的任务太多了，请等一部分完成后再提交")
 
@@ -49,6 +49,8 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
+	staleCutoff := time.Now().UTC().Add(-time.Duration(s.config.Image.PollTimeoutSeconds+90) * time.Second)
+	_ = s.repo.FailStaleActiveTasks(ctx, staleCutoff, "生图任务长时间无更新，已中断")
 	active, err := s.repo.CountActiveTasks(ctx, identity.ID)
 	if err != nil {
 		return repository.Task{}, err

@@ -21,8 +21,13 @@ func Static(root string) gin.HandlerFunc {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		// 前端无构建、文件名不带哈希，要求浏览器每次按 Last-Modified 校验，发布后立即生效
-		c.Header("Cache-Control", "no-cache")
+		// 前端无构建、文件名不带哈希，要求浏览器每次按 Last-Modified 校验，发布后立即生效；
+		// vendor 框架文件很少变更，给短缓存减少重复协商。
+		if strings.HasPrefix(c.Request.URL.Path, "/vendor/") {
+			c.Header("Cache-Control", "public, max-age=3600")
+		} else {
+			c.Header("Cache-Control", "no-cache")
+		}
 		if info, err := os.Stat(requested); err == nil && !info.IsDir() {
 			c.File(requested)
 			return
