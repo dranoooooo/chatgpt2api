@@ -789,7 +789,6 @@ Alpine.data("chat", () => {
       await this.save(record.id, { messages: next });
       this.list = this.list.map((entry) => entry.id === record.id ? { ...entry, messages: next } : entry);
     },
-    },
 
     async clearAll() {
       if (!await confirmDialog({ title: "清空记录", text: "删除全部创作记录，此操作无法撤销。", ok: "全部删除" })) return;
