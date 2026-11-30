@@ -725,16 +725,17 @@ Alpine.data("chat", () => {
     },
 
     async select(id) {
+      this.activeId = id;
+      this.error = "";
+      this.sideOpen = false;
       try {
         this.loaded[id] = await api(`/api/conversations/${id}`);
         this.markPendingFailed(this.loaded[id]);
         const recordMode = creationModes.find((item) => item.types.includes(this.loaded[id].type))?.value;
         if (recordMode) this.setMode(recordMode);
-        this.activeId = id;
-        this.error = "";
-        this.sideOpen = false;
         this.poll(id);
       } catch (error) {
+        this.activeId = null;
         this.error = error.message;
       }
     },
@@ -968,20 +969,35 @@ Alpine.data("chat", () => {
       let placeholderParts = [];
       const assistant = (content) => ({ role: "assistant", content, image_turn: turn });
       try {
-        ({ id, messages: base } = await this.begin("image", model, prompt, userContent(prompt, refs), extra));
-        // 先渲染占位卡片：页面立即出现待生成框，不等后端任务提交返回。
         placeholderParts = Array.from({ length: settings.count }, (_, i) => ({
           type: "image_task", task_id: `pending-${uid()}`, index: i + 1, total: settings.count, ratio: settings.ratio, status: "queued", progress: "", error: "", url: null,
         }));
-        await this.save(id, { messages: [...base, assistant(placeholderParts)], extra });
-        this.scrollToBottom();
+        const referenceContent = userContent(prompt, refs);
+        let userMsg;
+        if (this.active) {
+          // 已有记录：先在本地追加提示词和占位框，再后台保存，避免点击后长时间空白。
+          id = this.activeId;
+          base = [...this.active.messages];
+          userMsg = { role: "user", content: referenceContent };
+          const localMessages = [...base, userMsg, assistant(placeholderParts)];
+          this.loaded[id].messages = localMessages;
+          this.scrollToBottom();
+          await this.save(id, { messages: localMessages, extra });
+        } else {
+          ({ id, messages: base } = await this.begin("image", model, prompt, referenceContent, extra));
+          const localMessages = [...base, assistant(placeholderParts)];
+          this.loaded[id].messages = localMessages;
+          this.scrollToBottom();
+          await this.save(id, { messages: localMessages, extra });
+        }
 
         // 发送后保留输入框里的提示词和参考图，便于继续追问/二次生成。
         const first = await this.submitImage(prompt, model, settings, refs);
         const tasks = [first, ...await Promise.all(Array.from({ length: settings.count - 1 }, () => this.submitImage(prompt, model, settings, refs, first.history_id || first.id, first.turn_id || first.id)))];
         const ids = tasks.map((task) => String(task.id));
         parts = tasks.map((task, index) => imagePart(task, index + 1, tasks.length, settings.ratio));
-        await this.save(id, { messages: [...base, assistant(parts)], extra: { ...extra, image_task_ids: ids } });
+        const finalMessages = userMsg ? [...base, userMsg, assistant(parts)] : [...base, assistant(parts)];
+        await this.save(id, { messages: finalMessages, extra: { ...extra, image_task_ids: ids } });
         await this.poll(id);
       } catch (error) {
         this.error = error.message;
@@ -989,7 +1005,8 @@ Alpine.data("chat", () => {
         // 保留卡片状态，回到会话时由 poll 从后端重新同步真实状态。
         if (id) {
           const fallbackParts = parts.length ? parts : placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
-          await this.save(id, { messages: [...base, assistant(fallbackParts)] });
+          const fallbackMessages = userMsg ? [...base, userMsg, assistant(fallbackParts)] : [...base, assistant(fallbackParts)];
+          await this.save(id, { messages: fallbackMessages });
         }
       } finally {
         this.imageActive--;
