@@ -152,9 +152,9 @@ func (s *ImageService) Thumbnail(ctx context.Context, rel string) (string, error
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return "", err
 	}
-	// 缩略图只按原比例缩小到最长边 320，不做方形裁切，避免竖图/横图被切掉两侧。
+	// 缩略图只按原比例缩小到最长边 480，不做方形裁切，避免竖图/横图被切掉两侧。
 	bounds := source.Bounds()
-	scale := math.Min(1, 320/math.Max(float64(bounds.Dx()), float64(bounds.Dy())))
+	scale := math.Min(1, 480/math.Max(float64(bounds.Dx()), float64(bounds.Dy())))
 	width := int(math.Round(float64(bounds.Dx()) * scale))
 	height := int(math.Round(float64(bounds.Dy()) * scale))
 	resized := imaging.Resize(source, width, height, imaging.Lanczos)
