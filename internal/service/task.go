@@ -114,7 +114,7 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 	}
 	output := make([]repository.TaskResult, 0, len(results))
 	for index, result := range results {
-		output = append(output, repository.TaskResult{TaskID: task.ID, Position: index, Type: "image", Name: "image-" + strconv.Itoa(index+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png"})
+		output = append(output, repository.TaskResult{TaskID: task.ID, Position: index, Type: "image", Name: "image-" + strconv.Itoa(index+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png", Width: result.Width, Height: result.Height})
 	}
 	s.repo.ReplaceTaskResults(ctx, task.ID, output)
 	task.InputTokens, task.OutputTokens, task.TotalTokens = imageTaskUsage(request, results)

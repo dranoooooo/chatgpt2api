@@ -145,6 +145,8 @@ type TaskResult struct {
 	RevisedPrompt string `gorm:"type:text;not null"`
 	ContentType   string `gorm:"size:128;not null"`
 	Size          int64  `gorm:"not null;default:0"`
+	Width         *int
+	Height        *int
 }
 
 func (TaskResult) TableName() string { return "task_results" }

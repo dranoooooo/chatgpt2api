@@ -10,6 +10,7 @@ import (
 	"io"
 	"image"
 	"image/png"
+	"math"
 	"mime"
 	"os"
 	"path/filepath"
@@ -151,7 +152,13 @@ func (s *ImageService) Thumbnail(ctx context.Context, rel string) (string, error
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return "", err
 	}
-	if err := imaging.Save(imaging.Thumbnail(source, 320, 320, imaging.Lanczos), target); err != nil {
+	// 缩略图只按原比例缩小到最长边 320，不做方形裁切，避免竖图/横图被切掉两侧。
+	bounds := source.Bounds()
+	scale := math.Min(1, 320/math.Max(float64(bounds.Dx()), float64(bounds.Dy())))
+	width := int(math.Round(float64(bounds.Dx()) * scale))
+	height := int(math.Round(float64(bounds.Dy()) * scale))
+	resized := imaging.Resize(source, width, height, imaging.Lanczos)
+	if err := imaging.Save(resized, target); err != nil {
 		return "", err
 	}
 	return target, nil

@@ -65,6 +65,8 @@ type ImageResult struct {
 	B64           string
 	URL           string
 	RevisedPrompt string
+	Width         *int
+	Height        *int
 }
 type ImageError struct {
 	Err            error
@@ -314,6 +316,9 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			policyText.WriteString(value)
 			return nil
 		})
+		if err == nil {
+			stage("上游已返回，正在检查图片")
+		}
 		if err == nil && policyText.Len() > 0 {
 			// 生成图片后助手也会附带说明文字，只有会话里没有图片时才视为拒绝
 			var ids []string
@@ -347,7 +352,8 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
 		return ImageResult{}, true, imageErr
 	}
-	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
+	width, height := imageSize(data)
+	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt, Width: width, Height: height}
 	callLog.Add("图片已保存", map[string]any{"position": index, "url": stored.URL})
 	success = true
 	return result, false, nil

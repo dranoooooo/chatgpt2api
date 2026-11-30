@@ -566,9 +566,9 @@ Alpine.data("overview", () => {
 const progressLabels = { getting_account: "确认可用账号", uploading: "上传图片", bootstrapping: "预热首页", getting_token: "获取凭证", preparing_conversation: "准备会话", starting_generation: "启动生成", generating: "生成中", receiving_image: "接收图片" };
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
 const running = (part) => part.status === "queued" || part.status === "running";
-const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, url: task.results[0]?.url, error: task.error });
+const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, created_at: task.created_at, started_at: task.started_at, width: task.results[0]?.width, height: task.results[0]?.height, url: task.results[0]?.url, error: task.error });
 const thumbUrl = (url) => url && url.includes("/images/") ? url.replace("/images/", "/image-thumbnails/") : url;
-const sameImagePart = (a, b) => Boolean(a && b) && a.task_id === b.task_id && a.status === b.status && a.url === b.url && a.progress === b.progress && a.error === b.error;
+const sameImagePart = (a, b) => Boolean(a && b) && a.task_id === b.task_id && a.status === b.status && a.url === b.url && a.progress === b.progress && a.error === b.error && a.width === b.width && a.height === b.height;
 const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
 const sizeOf = (settings) => settings.ratio === "auto" ? "auto" : ratios.find(([value]) => value === settings.ratio).slice(1, 3).join("x");
 const fromUrl = async (url, name) => ({ id: uid(), name, url, file: await urlToFile(url, name) });
@@ -583,7 +583,7 @@ const recordIcons = { chat: "message-circle", image: "image", speech: "audio-lin
 
 Alpine.data("chat", () => {
   const retrying = new Set();
-  let followed, recorder;
+  let followed, recorder, elapsedTimer;
 
   return {
     modes: creationModes,
@@ -630,8 +630,10 @@ Alpine.data("chat", () => {
     sideOpen: false,
     gone: false,
     polling: new Set(),
+    now: Date.now(),
 
     init() {
+      elapsedTimer = setInterval(() => { this.now = Date.now(); }, 1000);
       this.restoreDraft();
       api("/v1/models").then((result) => {
         const ids = [...new Set(result.data.map((item) => item.id))];
@@ -645,6 +647,7 @@ Alpine.data("chat", () => {
 
     destroy() {
       this.gone = true;
+      clearInterval(elapsedTimer);
       recorder?.stream.getTracks().forEach((track) => track.stop());
     },
 
@@ -1156,9 +1159,15 @@ Alpine.data("chat", () => {
       return `${turn.model} · ${ratio} · ${count} 张`;
     },
 
+    elapsed(part) {
+      const start = dayjs(part.started_at || part.created_at).valueOf();
+      if (!Number.isFinite(start)) return part.elapsed_seconds || 0;
+      return Math.max(0, (this.now - start) / 1000);
+    },
+
     taskMeta(part) {
       if (part.status === "success") return `${(part.duration_ms / 1000).toFixed(1)}s`;
-      if (part.status === "running") return `${part.elapsed_seconds.toFixed(1)}s`;
+      if (part.status === "running" || part.status === "queued") return `${this.elapsed(part).toFixed(1)}s`;
       return part.status === "error" ? "生成失败" : "等待中";
     },
 
