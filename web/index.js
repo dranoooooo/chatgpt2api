@@ -998,7 +998,8 @@ Alpine.data("chat", () => {
         parts = tasks.map((task, index) => imagePart(task, index + 1, tasks.length, settings.ratio));
         const finalMessages = userMsg ? [...base, userMsg, assistant(parts)] : [...base, assistant(parts)];
         await this.save(id, { messages: finalMessages, extra: { ...extra, image_task_ids: ids } });
-        await this.poll(id);
+        // 轮询放后台执行，不阻塞本轮提交流程，避免全局状态一直卡在等待中。
+        this.poll(id);
       } catch (error) {
         this.error = error.message;
         // 任务已提交后端后，前端轮询/保存请求失败不应把仍在生成中的卡片误标为失败；

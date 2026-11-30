@@ -490,7 +490,7 @@
                   </div>
                 </template>
               </div>
-              <button type="button" class="btn btn-primary btn-sm btn-circle" aria-label="提交" :disabled="!canSend" @click="send()">
+              <button type="button" class="btn btn-primary btn-sm btn-circle" aria-label="提交" :disabled="mode === 'image' ? (!input && !images.length) : !canSend" @click="send()">
                 <span class="loading loading-spinner loading-xs" x-show="loading"></span>
                 <ui-icon name="arrow-up" x-show="!loading"></ui-icon>
               </button>
