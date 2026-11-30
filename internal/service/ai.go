@@ -59,6 +59,7 @@ type ImageRequest struct {
 	Masks          [][]byte
 	MaskNames      []string
 	MaskMIMEs      []string
+	Progress       func(string)
 }
 type ImageResult struct {
 	B64           string
@@ -262,6 +263,12 @@ func (s *AIService) StoreProtocol(key string, stream bool, value any) {
 
 // generateImage 选一个账号生成一张图；retryable 表示换号重试可能成功（内容违规和没有可用额度不会重试）。
 func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int) (ImageResult, bool, error) {
+	stage := func(text string) {
+		if request.Progress != nil {
+			request.Progress(text)
+		}
+	}
+	stage("正在确认账号额度")
 	token, err := s.accounts.ImageToken(ctx, callLog.identity.Routes, callLog.identity.Plans)
 	if err != nil {
 		return ImageResult{}, false, newImageError(err)
@@ -276,6 +283,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	}
 	callLog.Update(map[string]any{"account_email": email})
 	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
+	stage("已选择账号，正在准备请求")
 	var data []byte
 	conversationID := ""
 	if codex {
@@ -284,6 +292,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			encoded = append(encoded, base64.StdEncoding.EncodeToString(image))
 		}
 		callLog.Add("请求 Codex 图片生成", map[string]any{"position": index})
+		stage("正在请求 Codex 生成")
 		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, request.Prompt, s.config.Image.CodexModel, s.config.Image.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
 		if err == nil {
 			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
@@ -291,6 +300,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	} else {
 		client := chatgpt.NewOpenAIBackendAPI(token, account.Proxy, s.proxy, s.config).WithAccountID(account.AccountID)
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
+		stage("正在上传参考图和提示词")
 		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
 		for imageIndex, image := range request.Images {
 			content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
@@ -315,10 +325,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Update(map[string]any{"conversation_id": conversationID})
 			callLog.Add("上游对话已结束", map[string]any{"conversation_id": conversationID, "position": index})
 			callLog.Add("开始轮询上游图片", map[string]any{"conversation_id": conversationID, "position": index})
+			stage("等待上游出图")
 			var ids []string
 			ids, err = client.PollImages(ctx, conversationID)
 			if err == nil {
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
+				stage("正在下载图片")
 				data, err = client.Download(ctx, conversationID, ids[0])
 			}
 		}
@@ -328,11 +340,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
 		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
+	stage("正在保存图片")
 	stored, err := s.images.Save(ctx, data, request.BaseURL)
 	if err != nil {
 		imageErr := newImageError(err)
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
-		return ImageResult{}, false, imageErr
+		return ImageResult{}, true, imageErr
 	}
 	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
 	callLog.Add("图片已保存", map[string]any{"position": index, "url": stored.URL})

@@ -623,6 +623,7 @@ Alpine.data("chat", () => {
     input: "",
     images: [],
     loading: false,
+    submitting: 0,
     imageActive: 0,
     removing: false,
     error: "",
@@ -965,6 +966,7 @@ Alpine.data("chat", () => {
       const turn = { prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url }) => ({ id, name, url })) };
       const extra = { image_settings: turn.settings };
       this.imageActive++;
+      this.submitting++;
       this.loading = true;
       this.error = "";
       let id, base, parts = [];
@@ -998,11 +1000,16 @@ Alpine.data("chat", () => {
         const tasks = [first, ...await Promise.all(Array.from({ length: settings.count - 1 }, () => this.submitImage(prompt, model, settings, refs, first.history_id || first.id, first.turn_id || first.id)))];
         const ids = tasks.map((task) => String(task.id));
         parts = tasks.map((task, index) => imagePart(task, index + 1, tasks.length, settings.ratio));
+        // 任务已提交后就停止按钮转圈；后续出图状态由卡片和后台轮询展示。
+        this.submitting--;
+        this.loading = false;
         const finalMessages = userMsg ? [...base, userMsg, assistant(parts)] : [...base, assistant(parts)];
         await this.save(id, { messages: finalMessages, extra: { ...extra, image_task_ids: ids } });
         // 轮询放后台执行，不阻塞本轮提交流程，避免全局状态一直卡在等待中。
         this.poll(id);
       } catch (error) {
+        this.submitting--;
+        this.loading = false;
         this.error = error.message;
         // 任务已提交后端后，前端轮询/保存请求失败不应把仍在生成中的卡片误标为失败；
         // 保留卡片状态，回到会话时由 poll 从后端重新同步真实状态。
@@ -1013,7 +1020,7 @@ Alpine.data("chat", () => {
         }
       } finally {
         this.imageActive--;
-        this.loading = this.imageActive > 0;
+        this.loading = this.submitting > 0;
       }
     },
 
@@ -1025,7 +1032,7 @@ Alpine.data("chat", () => {
         while (!this.gone) {
           if (this.activeId !== id) break;
           // 除已成功的卡片外都纳入对账：前端曾因网络问题误标为失败的卡片，回到会话后仍能从后端拉回真实结果。
-          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && isRealTaskId(part.task_id)).map((part) => part.task_id);
+          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => !["success", "error"].includes(part.status) && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
           await sleep(1000);
           if (this.gone || this.activeId !== id) break;

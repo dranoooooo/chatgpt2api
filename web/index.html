@@ -329,7 +329,7 @@
                     <div class="chat-tasks" :class="{ single: parts(message, 'image_task').length === 1 }" x-show="parts(message, 'image_task').length">
                       <template x-for="part in parts(message, 'image_task')" :key="part.task_id">
                         <div class="chat-task">
-                          <div class="chat-task-media" :class="{ 'chat-task-loading': part.status === 'running' || part.status === 'queued' }" :style="{ aspectRatio: part.status === 'success' ? 'auto' : (part.ratio === 'auto' ? '1' : part.ratio.replace(':', ' / ')) }">
+                          <div class="chat-task-media" :class="{ 'chat-task-loading': part.status === 'running' || part.status === 'queued' }" :style="{ aspectRatio: part.ratio === 'auto' ? '1' : part.ratio.replace(':', ' / ') }">
                             <template x-if="part.status === 'success'">
                               <button type="button" class="chat-zoom chat-task-image" x-data="{ dim: '', bytes: 0 }" @click="openImage(message, part)"><img :src="thumbUrl(part.url)" :alt="'结果 ' + part.index" loading="lazy" @error="$el.src !== part.url && ($el.src = part.url)" @load="dim = $el.naturalWidth + '×' + $el.naturalHeight"><span class="chat-task-badge num" x-show="dim" x-text="dim"></span></button>
                             </template>
@@ -337,7 +337,7 @@
                               <div class="chat-task-state">
                                 <ui-icon name="triangle-alert" class="icon-lg text-danger" x-show="part.status === 'error'"></ui-icon>
                                 <span class="text-strong" x-text="'图片 ' + part.index + '/' + part.total"></span>
-                                <span class="text-xs" :class="{ 'text-danger': part.status === 'error' }" x-text="part.status === 'error' ? part.error : part.status === 'queued' ? '排队中' : progressLabels[part.progress] || '生成中'"></span>
+                                <span class="text-xs" :class="{ 'text-danger': part.status === 'error' }" x-text="part.status === 'error' ? part.error : part.progress || (part.status === 'queued' ? '排队中' : '生成中')"></span>
                               </div>
                             </template>
                           </div>
@@ -491,8 +491,8 @@
                 </template>
               </div>
               <button type="button" class="btn btn-primary btn-sm btn-circle" aria-label="提交" :disabled="mode === 'image' ? (!input && !images.length) : !canSend" @click="send()">
-                <span class="loading loading-spinner loading-xs" x-show="loading"></span>
-                <ui-icon name="arrow-up" x-show="!loading"></ui-icon>
+                <span class="loading loading-spinner loading-xs" x-show="mode === 'image' ? submitting : loading"></span>
+                <ui-icon name="arrow-up" x-show="!(mode === 'image' ? submitting : loading)"></ui-icon>
               </button>
             </div>
           </div>
