@@ -40,11 +40,20 @@ type StoredImage struct {
 }
 
 func NewImageService(repo *repository.Repository, config *config.Config) *ImageService {
-	root := os.Getenv("IMAGE_TMP_DIR")
-	if root == "" {
-		root = filepath.Join("data", "images")
+	return &ImageService{repo: repo, config: config, root: defaultImageRoot()}
+}
+
+// defaultImageRoot 优先使用环境变量；未设置且默认工作目录只读时，自动落到 /tmp/images，
+// 避免免费托管容器里 /app/data 不可写导致生图保存失败。
+func defaultImageRoot() string {
+	if root := strings.TrimSpace(os.Getenv("IMAGE_TMP_DIR")); root != "" {
+		return root
 	}
-	return &ImageService{repo: repo, config: config, root: root}
+	candidate := filepath.Join("data", "images")
+	if err := os.MkdirAll(candidate, 0755); err == nil {
+		return candidate
+	}
+	return "/tmp/images"
 }
 
 func (s *ImageService) Save(ctx context.Context, data []byte, baseURL string) (StoredImage, error) {
@@ -90,6 +99,7 @@ func (s *ImageService) Save(ctx context.Context, data []byte, baseURL string) (S
 	if err := s.repo.SaveFile(ctx, item); err != nil {
 		return StoredImage{}, err
 	}
+	s.notifyTelegram(data, item.Name)
 	public := settings.PublicBaseURL
 	if public == "" {
 		public = baseURL + "/images"
