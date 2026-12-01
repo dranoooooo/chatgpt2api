@@ -1665,16 +1665,17 @@ ui-model {
 }
 
 .chat-scroll-down {
-  position: absolute;
-  left: 50%;
+  position: relative;
+  left: auto;
   right: auto;
-  bottom: 152px;
-  transform: translateX(-50%);
+  bottom: auto;
+  transform: none;
   z-index: 15;
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
+  margin: 0 auto 8px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
   background: var(--color-surface);
@@ -1801,6 +1802,11 @@ ui-model {
 .composer-foot {
   flex-wrap: wrap;
   align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.composer-foot > * {
+  align-self: flex-end;
 }
 
 .composer-foot > .row,
@@ -1808,6 +1814,29 @@ ui-model {
   flex: 1 1 auto;
   min-width: 0;
   align-items: flex-end;
+}
+
+.composer-foot .tabs-box,
+.composer-foot ui-select,
+.composer-foot .chat-pop-wrap,
+.composer-foot .tooltip {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+}
+
+.composer-foot .tabs-box {
+  padding: 2px;
+}
+
+.composer-foot ui-select > button,
+.composer-foot .chat-pop-wrap > button,
+.composer-foot .composer-send {
+  height: 32px;
+}
+
+.composer-foot .tabs-box .tab {
+  height: 28px;
 }
 
 .composer-send {

@@ -741,14 +741,6 @@ Alpine.data("chat", () => {
       return new File([blob], image.name || "reference.png", { type: blob.type || "image/png" });
     },
 
-    /** 发送后强制滚动到最新一条内容。 */
-    scrollToBottom() {
-      this.$nextTick(() => {
-        const el = document.querySelector(".chat-stream");
-        if (el) el.scrollTop = el.scrollHeight;
-      });
-    },
-
     get active() {
       return this.loaded[this.activeId];
     },
@@ -1067,7 +1059,9 @@ Alpine.data("chat", () => {
         this.submitting--;
         this.loading = false;
         const finalMessages = userMsg ? [...base, userMsg, assistant(parts)] : [...base, assistant(parts)];
+        this.loaded[id].messages = finalMessages;
         await this.save(id, { messages: finalMessages, extra: { ...extra, image_task_ids: ids } });
+        this.scrollToBottom("auto");
         // 轮询放后台执行，不阻塞本轮提交流程，避免全局状态一直卡在等待中。
         this.poll(id);
       } catch (error) {
@@ -1123,6 +1117,7 @@ Alpine.data("chat", () => {
             } catch (saveError) {
               // 对话记录同步失败不影响下一轮对账。
             }
+            if (!this.showScroll) this.scrollToBottom("auto");
           }
         }
         this.loadQuota();
@@ -1253,9 +1248,15 @@ Alpine.data("chat", () => {
       this.showScroll = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight / 2;
     },
 
-    scrollToBottom() {
-      this.streamEl?.scrollTo({ top: this.streamEl.scrollHeight, behavior: "smooth" });
-      this.showScroll = false;
+    scrollToBottom(behavior = "smooth") {
+      const el = this.streamEl || document.querySelector(".chat-stream");
+      if (!el) return;
+      this.$nextTick(() => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          el.scrollTo({ top: el.scrollHeight, behavior });
+          this.showScroll = false;
+        }));
+      });
     },
   };
 });
