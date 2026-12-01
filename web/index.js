@@ -253,7 +253,7 @@ function placeComposerPop(button, panel, retries = 2) {
   if (!button || !panel) return;
   const rect = button.getBoundingClientRect();
   const view = viewportSize();
-  const panelWidth = Math.min(340, view.width - 16);
+  const panelWidth = Math.min(300, view.width - 16);
   const aboveSpace = rect.top;
   const belowSpace = view.height - rect.bottom;
   const above = aboveSpace >= belowSpace || rect.bottom + 320 > view.height;
@@ -261,7 +261,7 @@ function placeComposerPop(button, panel, retries = 2) {
   Object.assign(panel.style, {
     position: "fixed",
     width: `${panelWidth}px`,
-    maxWidth: "min(340px, calc(100vw - 16px))",
+    maxWidth: "min(300px, calc(100vw - 16px))",
     maxHeight: "min(320px, calc(100dvh - 16px))",
     left: `${left}px`,
     top: above ? "auto" : `${rect.bottom + 4}px`,

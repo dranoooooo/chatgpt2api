@@ -1865,9 +1865,9 @@ ui-model {
   bottom: calc(100% + var(--space-2));
   left: 0;
   z-index: 20;
-  gap: var(--space-5);
-  width: min(400px, calc(100vw - var(--space-8)));
-  padding: var(--space-5);
+  gap: 10px;
+  width: min(300px, calc(100vw - 16px));
+  padding: 12px;
   border-radius: var(--radius-panel);
   background: var(--color-surface);
   box-shadow: var(--shadow-popover);
@@ -1877,7 +1877,7 @@ ui-model {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: var(--space-2);
+  gap: 6px;
 }
 
 .chat-ratio-active {
@@ -1888,31 +1888,31 @@ ui-model {
 
 .chat-pop .chat-count-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-1);
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
 }
 
 .chat-count-tabs .tab {
   min-width: 0;
-  height: 32px;
-  padding: 0 var(--space-1);
-  font-size: var(--text-sm);
+  height: 28px;
+  padding: 0 2px;
+  font-size: var(--text-xs);
 }
 
 .chat-pop .chat-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-1);
+  gap: 6px 4px;
 }
 
 .chat-ratio {
   min-width: 0;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 2px;
   height: auto;
-  padding: var(--space-1);
+  padding: 4px 2px;
   border-radius: var(--radius-control);
-  font-size: var(--text-xs);
+  font-size: 11px;
   font-weight: 400;
   color: var(--color-text-muted);
 }
@@ -1921,13 +1921,13 @@ ui-model {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
 
 .chat-ratio-shape {
   display: block;
-  border: 1.5px solid currentColor;
+  border: 1.25px solid currentColor;
   border-radius: 3px;
 }
 
@@ -2110,9 +2110,9 @@ ui-model {
 
   /* 生图设置弹层贴在触发按钮上方，宽度收进屏幕 */
   .chat-pop {
-    width: min(340px, calc(100vw - 16px));
-    gap: var(--space-3);
-    padding: var(--space-3);
+    width: min(300px, calc(100vw - 16px));
+    gap: 10px;
+    padding: 12px;
     z-index: 30;
   }
 
