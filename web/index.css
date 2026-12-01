@@ -836,6 +836,7 @@ ui-select > button:disabled, ui-date > button:disabled {
   align-items: center;
   gap: var(--space-2);
   width: 100%;
+  min-width: 0;
   min-height: var(--control-sm);
   padding: var(--space-1) var(--space-3);
   border: 0;
@@ -845,6 +846,9 @@ ui-select > button:disabled, ui-date > button:disabled {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .dropdown-option:hover, .dropdown-option:focus-visible {
@@ -1451,6 +1455,8 @@ ui-model {
 }
 
 .chat-dock {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 1040px;
   margin: 0 auto;
@@ -1654,6 +1660,22 @@ ui-model {
   padding-bottom: 8vh;
 }
 
+.chat-scroll-down {
+  position: absolute;
+  right: var(--space-3);
+  bottom: 112px;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-popover);
+}
+
 .composer {
   display: flex;
   flex-direction: column;
@@ -1700,7 +1722,7 @@ ui-model {
   resize: none;
   outline: none;
   field-sizing: content;
-  min-height: calc(4lh + var(--space-2));
+  min-height: calc(3lh + var(--space-2));
 }
 
 .composer-chips {
@@ -1883,6 +1905,13 @@ ui-model {
     padding: 0 var(--space-3) var(--space-3);
   }
 
+  /* 手机端空会话也把输入栏贴在底部，不把欢迎语和输入框整体垂直居中 */
+  .chat-dock-center {
+    flex: 0;
+    justify-content: flex-start;
+    padding-bottom: 0;
+  }
+
   .chat-user {
     max-width: 92%;
   }
@@ -1919,8 +1948,8 @@ ui-model {
   }
 
   .composer-input {
-    min-height: 2lh;
-    max-height: 84px;
+    min-height: 3lh;
+    max-height: 108px;
     padding: var(--space-1) var(--space-2);
     font-size: var(--text-md);
   }
@@ -1991,6 +2020,47 @@ ui-model {
     gap: var(--space-1);
     padding: 0 var(--space-1);
     font-size: var(--text-xs);
+  }
+
+  /* 生图设置弹层在手机端居中收进屏幕，数量与比例两排紧凑排列 */
+  .chat-pop {
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(340px, calc(100vw - 16px));
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  .chat-pop-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .chat-count-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+
+  .chat-count-tabs .tab {
+    height: 30px;
+    padding: 0 var(--space-1);
+  }
+
+  .chat-options {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+
+  .chat-ratio {
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-1);
+  }
+
+  .chat-ratio-box {
+    width: 24px;
+    height: 24px;
   }
 
   /* 剩余额度紧跟比例张数按钮，同一横排；手机端只留图标和数字 */

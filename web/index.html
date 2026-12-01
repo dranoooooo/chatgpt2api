@@ -283,7 +283,7 @@
       <section class="chat-main">
         <button type="button" class="btn btn-ghost btn-sm btn-square chat-menu" aria-label="创作记录" @click="sideOpen = true"><ui-icon name="panel-left"></ui-icon></button>
 
-        <div class="chat-stream" x-show="messages.length" x-effect="follow($el)">
+        <div class="chat-stream" x-show="messages.length" x-effect="follow($el)" @scroll="onChatScroll($el)">
           <div class="chat-thread">
             <template x-for="(message, index) in messages" :key="activeId + '-' + index">
               <div class="chat-msg" :class="message.role">
@@ -372,6 +372,8 @@
           </div>
         </div>
 
+        <button type="button" class="chat-scroll-down" x-show="showScroll" x-cloak aria-label="回到最新消息" @click="scrollToBottom"><ui-icon name="chevron-down"></ui-icon></button>
+
         <div class="chat-dock" :class="{ 'chat-dock-center': !messages.length }">
           <div class="chat-hero" x-show="!messages.length">
             <h1 class="chat-hero-title" x-text="{ chat: '今天想聊点什么？', image: '把想法变成画面', voice: '文字与语音互转' }[mode]"></h1>
@@ -413,7 +415,7 @@
               </div>
             </template>
 
-            <textarea class="composer-input" rows="4" aria-label="提示词" :placeholder="placeholder" x-model="input" x-show="type !== 'transcription'" :maxlength="type === 'speech' ? 4000 : null"
+            <textarea class="composer-input" rows="3" aria-label="提示词" :placeholder="placeholder" x-model="input" x-show="type !== 'transcription'" :maxlength="type === 'speech' ? 4000 : null"
                       @input="saveDraft"
                       @keydown.enter="!$event.shiftKey && !$event.isComposing && ($event.preventDefault(), send())"
                       @paste="paste($event)"></textarea>
@@ -449,7 +451,7 @@
                       <div class="chat-pop vstack" x-show="open" x-cloak x-transition.opacity>
                         <div class="chat-pop-row">
                           <span class="field-label">数量</span>
-                          <div class="tabs tabs-box tabs-sm" role="tablist">
+                          <div class="tabs tabs-box tabs-sm chat-count-tabs" role="tablist">
                             <template x-for="count in 8" :key="count">
                               <button type="button" role="tab" class="tab" :class="{ 'tab-active': settings.count === count }" x-text="count" @click="settings.count = count"></button>
                             </template>

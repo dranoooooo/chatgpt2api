@@ -206,8 +206,11 @@ customElements.define("ui-icon", class extends HTMLElement {
 /** 把浮层定位到触发按钮下方，空间不足时改为上方。 */
 function anchor(button, panel, height) {
   const rect = button.getBoundingClientRect();
+  const panelWidth = Math.min(320, innerWidth - 16);
   const above = rect.bottom + height > innerHeight && rect.top > height;
-  Object.assign(panel.style, { minWidth: `${rect.width}px`, left: `${Math.min(rect.left, innerWidth - panel.offsetWidth - 8)}px`, top: above ? "auto" : `${rect.bottom + 4}px`, bottom: above ? `${innerHeight - rect.top + 4}px` : "auto" });
+  let left = rect.left + rect.width / 2 - panelWidth / 2;
+  left = Math.max(8, Math.min(left, innerWidth - panelWidth - 8));
+  Object.assign(panel.style, { width: `${panelWidth}px`, maxHeight: `min(${height}px, calc(100vh - 16px))`, left: `${left}px`, top: above ? "auto" : `${rect.bottom + 4}px`, bottom: above ? `${innerHeight - rect.top + 4}px` : "auto" });
 }
 
 /** 模型标签：显示 GPT 图标与模型名称，点击复制。 */
@@ -630,6 +633,8 @@ Alpine.data("chat", () => {
     sideOpen: false,
     gone: false,
     polling: new Set(),
+    showScroll: false,
+    streamEl: null,
     now: Date.now(),
 
     init() {
@@ -1178,8 +1183,20 @@ Alpine.data("chat", () => {
     follow(el) {
       const changed = this.activeId !== followed;
       followed = this.activeId;
+      this.streamEl = el;
+      this.onChatScroll(el);
       if (!this.messages.length) return;
       if (changed || el.scrollHeight - el.scrollTop - el.clientHeight < 120) this.$nextTick(() => el.scrollTop = el.scrollHeight);
+    },
+
+    onChatScroll(el) {
+      this.streamEl = el;
+      this.showScroll = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight / 2;
+    },
+
+    scrollToBottom() {
+      this.streamEl?.scrollTo({ top: this.streamEl.scrollHeight, behavior: "smooth" });
+      this.showScroll = false;
     },
   };
 });
