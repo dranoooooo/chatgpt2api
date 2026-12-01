@@ -1436,6 +1436,14 @@ ui-model {
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  background: transparent;
+}
+
+.chat-stream,
+.chat-dock {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 .chat-menu, .chat-scrim {
@@ -1651,11 +1659,13 @@ ui-model {
 
 /* ---------- 输入区 ---------- */
 .chat-dock {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   flex: none;
   padding: 0 var(--space-6) var(--space-4);
+  background: transparent;
 }
 
 .chat-dock-center {
@@ -1665,23 +1675,28 @@ ui-model {
 }
 
 .chat-scroll-down {
-  position: relative;
-  left: auto;
-  right: auto;
-  bottom: auto;
-  transform: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
   z-index: 15;
   display: grid;
   place-items: center;
   flex: none;
-  align-self: center;
-  width: 34px;
-  height: 34px;
-  margin: 0 auto 8px;
+  width: 36px;
+  height: 36px;
+  margin: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
   background: var(--color-surface);
   color: var(--color-text);
+  box-shadow: var(--shadow-popover);
+}
+
+.chat-scroll-down:hover,
+.chat-scroll-down:focus-visible {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
   box-shadow: var(--shadow-popover);
 }
 
