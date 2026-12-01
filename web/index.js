@@ -250,6 +250,7 @@ function anchor(button, panel, height = 320) {
 
 /** 生图数量/比例浮层：使用固定网格宽度，避免首次隐藏时按 max-content 测宽导致右侧出屏。 */
 function placeComposerPop(button, panel, retries = 2) {
+  if (!button || !panel) return;
   const rect = button.getBoundingClientRect();
   const view = viewportSize();
   const panelWidth = Math.min(340, view.width - 16);
@@ -1193,6 +1194,7 @@ Alpine.data("chat", () => {
     },
 
     positionComposerPop(button, panel) {
+      if (!button || !panel) return;
       placeComposerPop(button, panel);
       requestAnimationFrame(() => placeComposerPop(button, panel, 1));
     },

@@ -1676,11 +1676,11 @@ ui-model {
   width: 36px;
   height: 36px;
   margin: 0 auto 8px;
-  border: 1px solid var(--color-border);
+  border: 0;
   border-radius: var(--radius-full);
-  background: var(--color-surface);
+  background: transparent;
   color: var(--color-text);
-  box-shadow: var(--shadow-popover);
+  box-shadow: none;
 }
 
 .composer {
@@ -1886,7 +1886,7 @@ ui-model {
   color: var(--color-text);
 }
 
-.chat-count-tabs {
+.chat-pop .chat-count-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-1);
@@ -1899,7 +1899,7 @@ ui-model {
   font-size: var(--text-sm);
 }
 
-.chat-options {
+.chat-pop .chat-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-1);
