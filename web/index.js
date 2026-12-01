@@ -219,6 +219,14 @@ function fitPanelLeft(rect, panelWidth, viewportWidth) {
   return Math.max(8, Math.min(left, viewportWidth - panelWidth - 8));
 }
 
+/** 窄屏弹层居中；宽屏仍按触发按钮左右收边。 */
+function fitPanelHorizontal(rect, panelWidth, viewportWidth) {
+  if (viewportWidth <= 720) {
+    return Math.max(8, Math.min((viewportWidth - panelWidth) / 2, viewportWidth - panelWidth - 8));
+  }
+  return fitPanelLeft(rect, panelWidth, viewportWidth);
+}
+
 /** 计算浮层位置：优先空间更充足的一侧；宽度按面板实际内容测量，不再用固定宽度估算。 */
 function panelPlacement(button, panel, { preferredWidth = 320, height = 320 } = {}) {
   const rect = button.getBoundingClientRect();
@@ -257,7 +265,7 @@ function placeComposerPop(button, panel, retries = 2) {
   const aboveSpace = rect.top;
   const belowSpace = view.height - rect.bottom;
   const above = aboveSpace >= belowSpace || rect.bottom + 320 > view.height;
-  const left = fitPanelLeft(rect, panelWidth, view.width);
+  const left = fitPanelHorizontal(rect, panelWidth, view.width);
   Object.assign(panel.style, {
     position: "fixed",
     width: `${panelWidth}px`,
@@ -1259,9 +1267,10 @@ Alpine.data("chat", () => {
     scrollToBottom(behavior = "smooth") {
       const el = this.streamEl || document.querySelector(".chat-stream");
       if (!el) return;
+      const scrollBehavior = ["smooth", "auto", "instant"].includes(behavior) ? behavior : "smooth";
       this.$nextTick(() => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
-          el.scrollTo({ top: el.scrollHeight, behavior });
+          el.scrollTo({ top: el.scrollHeight, behavior: scrollBehavior });
           this.showScroll = false;
         }));
       });
