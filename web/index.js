@@ -203,33 +203,43 @@ customElements.define("ui-icon", class extends HTMLElement {
   }
 });
 
-/** 把浮层定位到触发按钮下方，空间不足时改为上方；窄屏直接居中收进屏幕。 */
-function anchor(button, panel, height) {
+/** 计算浮层位置：优先空间更充足的一侧；贴住触发按钮上/下边缘，水平居中后收进屏幕。 */
+function panelPlacement(button, height, preferredWidth = 320) {
   const rect = button.getBoundingClientRect();
-  const panelWidth = Math.min(320, innerWidth - 16);
+  const panelWidth = Math.min(preferredWidth, innerWidth - 16);
+  const aboveSpace = rect.top;
+  const belowSpace = innerHeight - rect.bottom;
+  const above = aboveSpace >= belowSpace || rect.bottom + height > innerHeight;
+  const left = Math.max(8, Math.min(rect.left + rect.width / 2 - panelWidth / 2, innerWidth - panelWidth - 8));
+  const maxHeight = Math.max(80, Math.min(height, (above ? aboveSpace : belowSpace) - 8));
+  return { rect, panelWidth, above, left, maxHeight };
+}
 
-  if (innerWidth <= 720) {
-    Object.assign(panel.style, {
-      width: `${panelWidth}px`,
-      maxHeight: "min(70vh, 420px)",
-      left: `${Math.max(8, (innerWidth - panelWidth) / 2)}px`,
-      top: "50%",
-      bottom: "auto",
-      transform: "translateY(-50%)",
-    });
-    return;
-  }
-
-  const above = rect.bottom + height > innerHeight && rect.top > height;
-  let left = rect.left + rect.width / 2 - panelWidth / 2;
-  left = Math.max(8, Math.min(left, innerWidth - panelWidth - 8));
+function anchor(button, panel, height) {
+  const placement = panelPlacement(button, height, 320);
   Object.assign(panel.style, {
-    width: `${panelWidth}px`,
-    maxHeight: `min(${height}px, calc(100vh - 16px))`,
-    left: `${left}px`,
-    top: above ? "auto" : `${rect.bottom + 4}px`,
-    bottom: above ? `${innerHeight - rect.top + 4}px` : "auto",
+    width: `${placement.panelWidth}px`,
+    maxHeight: `${placement.maxHeight}px`,
+    left: `${placement.left}px`,
+    top: placement.above ? "auto" : `${placement.rect.bottom + 4}px`,
+    bottom: placement.above ? `${innerHeight - placement.rect.top + 4}px` : "auto",
     transform: "",
+  });
+}
+
+/** 生图数量/比例浮层：垂直贴住按钮上方，水平在屏幕居中，避免压住输入框。 */
+function positionComposerPop(button, panel) {
+  const placement = panelPlacement(button, 320, 340);
+  const left = Math.max(8, (innerWidth - placement.panelWidth) / 2);
+  Object.assign(panel.style, {
+    position: "fixed",
+    width: `${placement.panelWidth}px`,
+    maxHeight: "min(320px, calc(100dvh - 16px))",
+    left: `${left}px`,
+    top: placement.above ? "auto" : `${placement.rect.bottom + 4}px`,
+    bottom: placement.above ? `${innerHeight - placement.rect.top + 4}px` : "auto",
+    transform: "",
+    zIndex: "30",
   });
 }
 
@@ -1155,6 +1165,10 @@ Alpine.data("chat", () => {
 
     setRatio(ratio) {
       this.settings.ratio = ratio;
+    },
+
+    positionComposerPop(button, panel) {
+      positionComposerPop(button, panel);
     },
 
     text: (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join(""),
