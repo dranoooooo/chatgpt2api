@@ -203,40 +203,66 @@ customElements.define("ui-icon", class extends HTMLElement {
   }
 });
 
-/** 计算浮层位置：优先空间更充足的一侧；贴住触发按钮上/下边缘，左边对齐按钮后收进屏幕。 */
-function panelPlacement(button, height, preferredWidth = 320) {
-  const rect = button.getBoundingClientRect();
-  const panelWidth = Math.min(preferredWidth, innerWidth - 16);
-  const aboveSpace = rect.top;
-  const belowSpace = innerHeight - rect.bottom;
-  const above = aboveSpace >= belowSpace || rect.bottom + height > innerHeight;
-  const left = Math.max(8, Math.min(rect.left, innerWidth - panelWidth - 8));
-  const maxHeight = Math.max(80, Math.min(height, (above ? aboveSpace : belowSpace) - 8));
-  return { rect, panelWidth, above, left, maxHeight };
+/** 取当前真实视口尺寸，避免手机布局视口/可视视口不一致导致收边计算错误。 */
+function viewportSize() {
+  const visual = window.visualViewport;
+  return {
+    width: Math.max(320, Math.min(window.innerWidth, document.documentElement.clientWidth, visual?.width ?? Infinity)),
+    height: Math.max(320, Math.min(window.innerHeight, document.documentElement.clientHeight, visual?.height ?? Infinity)),
+  };
 }
 
-function anchor(button, panel, height) {
-  const placement = panelPlacement(button, height, 320);
+/** 水平位置：先贴按钮左边；右侧放不下时改贴按钮右边，最后再收进屏幕 8px 安全边距。 */
+function fitPanelLeft(rect, panelWidth, viewportWidth) {
+  let left = rect.left;
+  if (left + panelWidth > viewportWidth - 8) left = rect.right - panelWidth;
+  return Math.max(8, Math.min(left, viewportWidth - panelWidth - 8));
+}
+
+/** 计算浮层位置：优先空间更充足的一侧；宽度按面板实际内容测量，不再用固定宽度估算。 */
+function panelPlacement(button, panel, { preferredWidth = 320, height = 320 } = {}) {
+  const rect = button.getBoundingClientRect();
+  const view = viewportSize();
+  panel.style.width = "max-content";
+  panel.style.maxWidth = `${Math.min(preferredWidth, view.width - 16)}px`;
+  const measuredWidth = panel.offsetWidth;
+  const panelWidth = Math.max(48, Math.min(measuredWidth || preferredWidth, view.width - 16));
+  const aboveSpace = rect.top;
+  const belowSpace = view.height - rect.bottom;
+  const above = aboveSpace >= belowSpace || rect.bottom + height > view.height;
+  const left = fitPanelLeft(rect, panelWidth, view.width);
+  const maxHeight = Math.max(80, Math.min(height, (above ? aboveSpace : belowSpace) - 8));
+  return { rect, panelWidth, above, left, maxHeight, view };
+}
+
+function anchor(button, panel, height = 320) {
+  const placement = panelPlacement(button, panel, { preferredWidth: 320, height });
   Object.assign(panel.style, {
     width: `${placement.panelWidth}px`,
+    maxWidth: `${Math.min(320, placement.view.width - 16)}px`,
     maxHeight: `${placement.maxHeight}px`,
     left: `${placement.left}px`,
     top: placement.above ? "auto" : `${placement.rect.bottom + 4}px`,
-    bottom: placement.above ? `${innerHeight - placement.rect.top + 4}px` : "auto",
+    bottom: placement.above ? `${placement.view.height - placement.rect.top + 4}px` : "auto",
     transform: "",
   });
 }
 
-/** 生图数量/比例浮层：垂直贴住按钮上方，左边对齐按钮，超出屏幕再自动收边。 */
-function placeComposerPop(button, panel) {
-  const placement = panelPlacement(button, 320, 340);
+/** 生图数量/比例浮层：垂直贴住按钮上/下边缘，按实际宽度左对齐，放不下再贴右边收进屏幕。 */
+function placeComposerPop(button, panel, retries = 2) {
+  if (!panel.offsetWidth && retries > 0) {
+    requestAnimationFrame(() => placeComposerPop(button, panel, retries - 1));
+    return;
+  }
+  const placement = panelPlacement(button, panel, { preferredWidth: 340, height: 320 });
   Object.assign(panel.style, {
     position: "fixed",
     width: `${placement.panelWidth}px`,
+    maxWidth: "min(340px, calc(100vw - 16px))",
     maxHeight: "min(320px, calc(100dvh - 16px))",
     left: `${placement.left}px`,
     top: placement.above ? "auto" : `${placement.rect.bottom + 4}px`,
-    bottom: placement.above ? `${innerHeight - placement.rect.top + 4}px` : "auto",
+    bottom: placement.above ? `${placement.view.height - placement.rect.top + 4}px` : "auto",
     transform: "",
     zIndex: "30",
   });

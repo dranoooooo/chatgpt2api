@@ -1799,15 +1799,23 @@ ui-model {
 }
 
 .composer-foot {
+  flex-wrap: wrap;
   align-items: flex-end;
 }
 
-.composer-foot > .row.grow {
-  align-items: flex-end;
-}
-
+.composer-foot > .row,
 .composer-image-row {
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: flex-end;
+}
+
+.composer-send {
+  flex: none;
+  align-self: flex-end;
+  width: 32px;
+  height: 32px;
+  padding: 0;
 }
 
 .composer-foot .tab {
@@ -2015,14 +2023,20 @@ ui-model {
     grid-template-columns: minmax(0, 240px);
   }
 
-  /* 手机端生图模式：模型、比例张数、额度与发送按钮同一横排，底部对齐 */
+  /* 手机端：模式按钮单独一行；模型、比例、额度与发送按钮留在下一行，底边对齐 */
   .composer-foot {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: flex-end;
-    gap: var(--space-1);
+    gap: 6px;
+  }
+
+  .composer-foot > .row {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .composer-image-row {
+    flex: 1 1 auto;
     flex-wrap: nowrap;
     min-width: 0;
     gap: var(--space-1);
@@ -2083,8 +2097,8 @@ ui-model {
     display: none;
   }
 
-  /* 发送按钮对齐底部按钮行，固定圆形尺寸，避免被两排内容挤到中间 */
-  .composer-foot > .btn-circle {
+  /* 发送按钮跟下一排控件同行底边对齐，固定圆形尺寸，避免被两排内容挤到中间 */
+  .composer-send {
     flex: none;
     align-self: flex-end;
     width: 32px;
