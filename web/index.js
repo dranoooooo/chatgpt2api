@@ -203,14 +203,34 @@ customElements.define("ui-icon", class extends HTMLElement {
   }
 });
 
-/** 把浮层定位到触发按钮下方，空间不足时改为上方。 */
+/** 把浮层定位到触发按钮下方，空间不足时改为上方；窄屏直接居中收进屏幕。 */
 function anchor(button, panel, height) {
   const rect = button.getBoundingClientRect();
   const panelWidth = Math.min(320, innerWidth - 16);
+
+  if (innerWidth <= 720) {
+    Object.assign(panel.style, {
+      width: `${panelWidth}px`,
+      maxHeight: "min(70vh, 420px)",
+      left: `${Math.max(8, (innerWidth - panelWidth) / 2)}px`,
+      top: "50%",
+      bottom: "auto",
+      transform: "translateY(-50%)",
+    });
+    return;
+  }
+
   const above = rect.bottom + height > innerHeight && rect.top > height;
   let left = rect.left + rect.width / 2 - panelWidth / 2;
   left = Math.max(8, Math.min(left, innerWidth - panelWidth - 8));
-  Object.assign(panel.style, { width: `${panelWidth}px`, maxHeight: `min(${height}px, calc(100vh - 16px))`, left: `${left}px`, top: above ? "auto" : `${rect.bottom + 4}px`, bottom: above ? `${innerHeight - rect.top + 4}px` : "auto" });
+  Object.assign(panel.style, {
+    width: `${panelWidth}px`,
+    maxHeight: `min(${height}px, calc(100vh - 16px))`,
+    left: `${left}px`,
+    top: above ? "auto" : `${rect.bottom + 4}px`,
+    bottom: above ? `${innerHeight - rect.top + 4}px` : "auto",
+    transform: "",
+  });
 }
 
 /** 模型标签：显示 GPT 图标与模型名称，点击复制。 */

@@ -1905,11 +1905,22 @@ ui-model {
     padding: 0 var(--space-3) var(--space-3);
   }
 
-  /* 手机端空会话也把输入栏贴在底部，不把欢迎语和输入框整体垂直居中 */
+  /* 手机端空会话：欢迎语留在屏幕中部，输入栏贴在底部 */
   .chat-dock-center {
-    flex: 0;
-    justify-content: flex-start;
-    padding-bottom: 0;
+    flex: 1;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding-bottom: var(--space-3);
+  }
+
+  .chat-dock-center .chat-hero {
+    flex: 1;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .chat-dock-center .composer {
+    margin-top: auto;
   }
 
   .chat-user {
@@ -1948,8 +1959,9 @@ ui-model {
   }
 
   .composer-input {
-    min-height: 3lh;
+    min-height: calc(3 * 1.45em + 8px);
     max-height: 108px;
+    line-height: 1.45;
     padding: var(--space-1) var(--space-2);
     font-size: var(--text-md);
   }
@@ -2022,13 +2034,17 @@ ui-model {
     font-size: var(--text-xs);
   }
 
-  /* 生图设置弹层在手机端居中收进屏幕，数量与比例两排紧凑排列 */
+  /* 生图设置弹层在手机端直接居中悬浮，避免从按钮下方/侧边滑行定位 */
   .chat-pop {
+    position: fixed;
+    top: 50%;
     left: 50%;
-    transform: translateX(-50%);
+    bottom: auto;
+    transform: translate(-50%, -50%);
     width: min(340px, calc(100vw - 16px));
     gap: var(--space-3);
     padding: var(--space-3);
+    z-index: 50;
   }
 
   .chat-pop-row {
@@ -2044,8 +2060,9 @@ ui-model {
   }
 
   .chat-count-tabs .tab {
-    height: 30px;
+    height: 32px;
     padding: 0 var(--space-1);
+    font-size: var(--text-sm);
   }
 
   .chat-options {
@@ -2055,12 +2072,12 @@ ui-model {
 
   .chat-ratio {
     gap: var(--space-1);
-    padding: var(--space-2) var(--space-1);
+    padding: var(--space-1) var(--space-1);
   }
 
   .chat-ratio-box {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
   }
 
   /* 剩余额度紧跟比例张数按钮，同一横排；手机端只留图标和数字 */
