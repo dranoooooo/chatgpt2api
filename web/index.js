@@ -248,24 +248,29 @@ function anchor(button, panel, height = 320) {
   });
 }
 
-/** 生图数量/比例浮层：垂直贴住按钮上/下边缘，按实际宽度左对齐，放不下再贴右边收进屏幕。 */
+/** 生图数量/比例浮层：使用固定网格宽度，避免首次隐藏时按 max-content 测宽导致右侧出屏。 */
 function placeComposerPop(button, panel, retries = 2) {
-  if (!panel.offsetWidth && retries > 0) {
-    requestAnimationFrame(() => placeComposerPop(button, panel, retries - 1));
-    return;
-  }
-  const placement = panelPlacement(button, panel, { preferredWidth: 340, height: 320 });
+  const rect = button.getBoundingClientRect();
+  const view = viewportSize();
+  const panelWidth = Math.min(340, view.width - 16);
+  const aboveSpace = rect.top;
+  const belowSpace = view.height - rect.bottom;
+  const above = aboveSpace >= belowSpace || rect.bottom + 320 > view.height;
+  const left = fitPanelLeft(rect, panelWidth, view.width);
   Object.assign(panel.style, {
     position: "fixed",
-    width: `${placement.panelWidth}px`,
+    width: `${panelWidth}px`,
     maxWidth: "min(340px, calc(100vw - 16px))",
     maxHeight: "min(320px, calc(100dvh - 16px))",
-    left: `${placement.left}px`,
-    top: placement.above ? "auto" : `${placement.rect.bottom + 4}px`,
-    bottom: placement.above ? `${placement.view.height - placement.rect.top + 4}px` : "auto",
+    left: `${left}px`,
+    top: above ? "auto" : `${rect.bottom + 4}px`,
+    bottom: above ? `${view.height - rect.top + 4}px` : "auto",
     transform: "",
     zIndex: "30",
   });
+  if (!panel.offsetWidth && retries > 0) {
+    requestAnimationFrame(() => placeComposerPop(button, panel, retries - 1));
+  }
 }
 
 /** 模型标签：显示 GPT 图标与模型名称，点击复制。 */
@@ -1188,7 +1193,8 @@ Alpine.data("chat", () => {
     },
 
     positionComposerPop(button, panel) {
-      requestAnimationFrame(() => requestAnimationFrame(() => placeComposerPop(button, panel)));
+      placeComposerPop(button, panel);
+      requestAnimationFrame(() => placeComposerPop(button, panel, 1));
     },
 
     text: (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join(""),

@@ -1893,6 +1893,7 @@ ui-model {
 }
 
 .chat-count-tabs .tab {
+  min-width: 0;
   height: 32px;
   padding: 0 var(--space-1);
   font-size: var(--text-sm);
@@ -1905,6 +1906,7 @@ ui-model {
 }
 
 .chat-ratio {
+  min-width: 0;
   flex-direction: column;
   gap: var(--space-1);
   height: auto;
