@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type AuthService struct {
 	adminKey string
 	mu       sync.RWMutex
 	keys     map[string]cachedKey
+	touched  sync.Map // 密钥 ID -> 上次写 last_used_at 的时间，用于节流
 }
 
 type cachedKey struct {
@@ -78,11 +80,23 @@ func (s *AuthService) Authenticate(ctx context.Context, authorization string, to
 		return Identity{}, err
 	}
 	if touch {
-		if err := s.repo.TouchAPIKey(ctx, item.ID, time.Now().UTC()); err != nil {
-			return Identity{}, err
-		}
+		s.touchKey(ctx, item.ID)
 	}
 	return Identity{ID: item.ID, Name: item.Name, Role: item.Role, Plans: strings.Split(item.Plan, ","), Routes: strings.Split(item.Route, ",")}, nil
+}
+
+// touchKey 记录密钥最近使用时间。
+// 这是纯统计字段：写失败不能影响鉴权，否则 SQLite 忙一下合法密钥就被判 401，
+// 前端还会因此清会话跳登录；同一密钥一分钟内只写一次，避免每个轮询请求都产生写事务。
+func (s *AuthService) touchKey(ctx context.Context, id string) {
+	now := time.Now()
+	if last, ok := s.touched.Load(id); ok && now.Sub(last.(time.Time)) < time.Minute {
+		return
+	}
+	s.touched.Store(id, now)
+	if err := s.repo.TouchAPIKey(ctx, id, now.UTC()); err != nil {
+		log.Printf("[auth] 更新密钥使用时间失败（不影响鉴权）: %v", err)
+	}
 }
 
 func (s *AuthService) List(ctx context.Context) ([]repository.APIKey, error) {

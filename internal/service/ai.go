@@ -302,7 +302,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	} else {
 		client := chatgpt.NewOpenAIBackendAPI(token, account.Proxy, s.proxy, s.config).WithAccountID(account.AccountID)
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
-		stage("正在上传参考图和提示词")
+		// 纯文生图没有参考图，不能沿用“上传参考图”的文案，否则卡片显示的过程与实际不符。
+		if len(request.Images) > 0 {
+			stage("正在上传参考图和提示词")
+		} else {
+			stage("正在提交提示词")
+		}
 		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
 		for imageIndex, image := range request.Images {
 			content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
@@ -516,7 +521,9 @@ func imageGenerationSettings(size string) map[string]any {
 	options := []struct {
 		label string
 		value float64
-	}{{"1:1", 1}, {"4:3", 4.0 / 3}, {"3:4", 3.0 / 4}, {"16:9", 16.0 / 9}, {"9:16", 9.0 / 16}}
+	}{
+		{"1:1", 1}, {"4:3", 4.0 / 3}, {"3:4", 3.0 / 4}, {"16:9", 16.0 / 9}, {"9:16", 9.0 / 16},
+	}
 	best, bestDiff := "", math.MaxFloat64
 	for _, option := range options {
 		diff := math.Abs(math.Log(ratio / option.value))

@@ -22,13 +22,22 @@ import (
 const codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
 type AccountService struct {
-	repo    *repository.Repository
-	proxy   *ProxyService
-	backup  *AccountBackup
+	repo   *repository.Repository
+	proxy  *ProxyService
+	backup *AccountBackup
+	// 选号时远程核对状态/额度的短期缓存：一次 3 张图会走 3 遍，
+	// 30 秒内同一账号的额度基本不会变，重复打上游只会拖慢首图。
+	infoMu sync.Mutex
+	info   map[string]infoCache
+}
+
+type infoCache struct {
+	account repository.Account
+	at      time.Time
 }
 
 func NewAccountService(repo *repository.Repository, proxy *ProxyService, backup *AccountBackup) *AccountService {
-	return &AccountService{repo: repo, proxy: proxy, backup: backup}
+	return &AccountService{repo: repo, proxy: proxy, backup: backup, info: map[string]infoCache{}}
 }
 
 func (s *AccountService) List(ctx context.Context, page int, pageSize int, query string, accountType string, status string) ([]repository.Account, int64, []string, error) {
@@ -176,13 +185,35 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 		}
 		attempts++
 		attempted[*selected.Email] = true
-		account, err := s.remoteInfo(ctx, selected.AccessToken)
+		account, err := s.cachedRemoteInfo(ctx, selected.AccessToken)
 		if err == nil && account.Status == "正常" && account.Quota > 0 && (account.IsCodex || slices.Contains(routes, "web")) && (len(plans) == 0 || slices.Contains(plans, account.Type)) {
 			return account.AccessToken, nil
 		}
 		s.repo.ReleaseImageAccountByID(ctx, selected.ID)
 	}
 	return "", fmt.Errorf("当前没有可用图片额度（已尝试 %d 个账号）", len(attempted))
+}
+
+// cachedRemoteInfo 给远程账号核对加 30 秒缓存（错误不缓存，避免把临时失败当成结论）。
+func (s *AccountService) cachedRemoteInfo(ctx context.Context, token string) (repository.Account, error) {
+	email := tokenEmail(token)
+	s.infoMu.Lock()
+	if s.info == nil {
+		s.info = map[string]infoCache{}
+	}
+	if entry, ok := s.info[email]; ok && time.Since(entry.at) < 30*time.Second {
+		s.infoMu.Unlock()
+		return entry.account, nil
+	}
+	s.infoMu.Unlock()
+	account, err := s.remoteInfo(ctx, token)
+	if err != nil {
+		return account, err
+	}
+	s.infoMu.Lock()
+	s.info[email] = infoCache{account: account, at: time.Now()}
+	s.infoMu.Unlock()
+	return account, nil
 }
 
 func (s *AccountService) ReleaseImageToken(ctx context.Context, token string, success bool) {

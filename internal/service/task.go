@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -87,6 +89,16 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 }
 
 func (s *TaskService) runImage(identity Identity, task repository.Task, request ImageRequest) {
+	// 后台 goroutine 的 panic 不会被 gin.Recovery 接住，单实例上等于整站退出；
+	// 兜住以后至少把这张卡片标成失败，进程和其他任务继续跑。
+	defer func() {
+		if value := recover(); value != nil {
+			now := time.Now().UTC()
+			task.Status, task.Error, task.Progress, task.EndedAt, task.UpdatedAt = "error", fmt.Sprintf("生成过程异常，请重试：%v", value), "", &now, now
+			s.repo.SaveTask(context.Background(), task)
+			log.Printf("[task] 生图任务 panic: %v", value)
+		}
+	}()
 	ctx := context.Background()
 	now := time.Now().UTC()
 	task.Status, task.Progress, task.StartedAt, task.UpdatedAt = "running", "正在排队", &now, now
@@ -132,4 +144,3 @@ func title(value string) string {
 	}
 	return value
 }
-

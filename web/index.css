@@ -171,6 +171,10 @@ body {
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
+  /* 关闭双击缩放，避免移动端连续点按把整页放大；手势缩放交给图片查看器自己处理 */
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 h1, h2, h3, h4, p, dl, dd, figure {
@@ -1146,7 +1150,10 @@ ui-pager {
   z-index: 90;
   display: grid;
   place-items: center;
+  overflow: hidden;
   background: var(--color-scrim);
+  /* 查看器自己接管双指缩放与拖动，浏览器不要再抢手势 */
+  touch-action: none;
 }
 
 .lightbox img {
@@ -1154,13 +1161,14 @@ ui-pager {
   max-height: 88vh;
   border-radius: var(--radius-sm);
   object-fit: contain;
-  transition: transform var(--motion-base) var(--ease);
+  /* 手势缩放由 JS 直接写 transform，不能带缓动，否则拖动会拖影 */
+  transition: none;
+  transform-origin: center center;
+  will-change: transform;
   cursor: zoom-in;
-}
-
-.lightbox img.zoomed {
-  transform: scale(2);
-  cursor: zoom-out;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .lightbox-bar {
@@ -1439,6 +1447,7 @@ ui-model {
   background: transparent;
 }
 
+/* 对话区整体不上底色：白底只留给输入卡片和悬浮按钮本身 */
 .chat-stream,
 .chat-dock {
   background: transparent;
@@ -1459,14 +1468,6 @@ ui-model {
 .chat-thread {
   width: 100%;
   max-width: 800px;
-  margin: 0 auto;
-}
-
-.chat-dock {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: 1040px;
   margin: 0 auto;
 }
 
@@ -1638,6 +1639,25 @@ ui-model {
   word-break: break-word;
 }
 
+/* 生图五步进度条：点亮到当前步骤，配合上方“第 n/5 步”文案 */
+.chat-task-steps {
+  display: flex;
+  gap: 4px;
+  width: min(128px, 72%);
+}
+
+.chat-task-steps i {
+  flex: 1;
+  height: 3px;
+  border-radius: var(--radius-full);
+  background: var(--color-border);
+  transition: background var(--motion-base) var(--ease);
+}
+
+.chat-task-steps i.on {
+  background: var(--color-text-muted);
+}
+
 .chat-task-foot {
   padding: var(--space-2) var(--space-1) 0;
 }
@@ -1664,8 +1684,10 @@ ui-model {
   flex-direction: column;
   gap: var(--space-3);
   flex: none;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
   padding: 0 var(--space-6) var(--space-4);
-  background: transparent;
 }
 
 .chat-dock-center {
@@ -2503,4 +2525,30 @@ button.nav-item {
     width: auto;
     flex: none;
   }
+}
+
+/* ---------- 移动端输入 ---------- */
+/* iOS 只在输入框字号 ≥16px 时不做聚焦自动放大，和 viewport 的禁止缩放一起生效 */
+@media (max-width: 720px) {
+  .composer-input,
+  .input,
+  .textarea {
+    font-size: 16px;
+  }
+}
+
+/* ---------- 图片已过期占位 ---------- */
+.chat-task-image.is-missing img {
+  display: none;
+}
+
+.chat-task-image.is-missing::after {
+  content: "图片已过期";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  background: var(--color-surface-muted);
 }
