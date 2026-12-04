@@ -21,10 +21,13 @@ WORKDIR /app
 COPY --from=build /chatgpt2api ./
 COPY web ./web
 COPY VERSION ./
+COPY config.example.yaml ./
 
-# 不要把 config.example.yaml 烤成 config.yaml：示例里的 api-key 是公开默认值，
-# 一旦进镜像，忘记设 CHATGPT2API_AUTH_KEY 的实例就会用这个默认密钥启动。
-# 现在缺少密钥时 config.Load 直接报错退出，这是期望行为。
+# 镜像里要有一份完整的 config.yaml（设置页依赖它把所有字段回填出来，缺文件会导致
+# 前端拿到 undefined），但示例里的 api-key 是公开默认值，不能跟着烤进镜像：
+# 去掉 api-key 行后再生成，没配 CHATGPT2API_AUTH_KEY 的实例会直接报错退出，
+# 而不是用公开密钥启动。
+RUN grep -v '^api-key:' config.example.yaml > config.yaml
 
 ENV PORT=80
 EXPOSE 80
