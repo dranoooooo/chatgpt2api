@@ -7,9 +7,9 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
-	"io"
 	"image"
 	"image/png"
+	"io"
 	"math"
 	"mime"
 	"os"
@@ -157,7 +157,9 @@ func (s *ImageService) Thumbnail(ctx context.Context, rel string) (string, error
 	scale := math.Min(1, 480/math.Max(float64(bounds.Dx()), float64(bounds.Dy())))
 	width := int(math.Round(float64(bounds.Dx()) * scale))
 	height := int(math.Round(float64(bounds.Dy()) * scale))
-	resized := imaging.Resize(source, width, height, imaging.Lanczos)
+	// 480 的缩略图上 Lanczos 和 CatmullRom 肉眼看不出差别，但 CPU 明显更省；
+	// 0.5 vCPU 的机器上这一点直接决定图库点开会不会卡。
+	resized := imaging.Resize(source, width, height, imaging.CatmullRom)
 	if err := imaging.Save(resized, target); err != nil {
 		return "", err
 	}

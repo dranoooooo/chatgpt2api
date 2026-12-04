@@ -67,6 +67,9 @@ type ImageResult struct {
 	RevisedPrompt string
 	Width         *int
 	Height        *int
+	// Error 单张图失败的原因；一批多张时只要有一张出图，其余失败项用这个字段带回，
+	// 不再把整批成功结果一起丢掉。
+	Error string
 }
 type ImageError struct {
 	Err            error
@@ -353,9 +356,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	stage("正在保存图片")
 	stored, err := s.images.Save(ctx, data, request.BaseURL)
 	if err != nil {
+		// 图已经生成出来了，只是写盘/写库失败；换账号重试等于再向上游要一张图，白烧额度。
 		imageErr := newImageError(err)
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
-		return ImageResult{}, true, imageErr
+		imageErr.Status, imageErr.Type, imageErr.Code = http.StatusInternalServerError, "server_error", "image_storage_failed"
+		imageErr.Err = fmt.Errorf("图片已生成但保存失败：%w", err)
+		return ImageResult{}, false, imageErr
 	}
 	width, height := imageSize(data)
 	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt, Width: width, Height: height}
@@ -383,7 +389,7 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	}
 	request.Images = applyMasks(request.Images, request.Masks)
 	results := make([]ImageResult, request.Count)
-	errs := make(chan error, request.Count)
+	failures := make([]error, request.Count)
 	var wait sync.WaitGroup
 	for index := range request.Count {
 		wait.Add(1)
@@ -396,7 +402,9 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 					return
 				}
 				if !retryable || attempt >= s.config.Image.AccountRetries || ctx.Err() != nil {
-					errs <- err
+					// 单张失败只记在这一张上，不连累同批其他已经出图的张
+					results[index] = ImageResult{Error: err.Error()}
+					failures[index] = err
 					return
 				}
 				callLog.Add("更换账号重试", map[string]any{"position": index, "attempt": attempt + 1, "error": err.Error()})
@@ -404,21 +412,49 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 		}(index)
 	}
 	wait.Wait()
-	close(errs)
-	if err := <-errs; err != nil {
-		detail := map[string]any{"error": err.Error()}
+	success := 0
+	firstErr := error(nil)
+	for index, result := range results {
+		if result.URL != "" {
+			success++
+			continue
+		}
+		if firstErr == nil && failures[index] != nil {
+			firstErr = failures[index]
+		}
+	}
+	if success == 0 {
+		detail := map[string]any{"error": "no image generated"}
 		var imageErr *ImageError
-		if errors.As(err, &imageErr) {
+		if firstErr != nil && errors.As(firstErr, &imageErr) {
 			detail["account_email"], detail["conversation_id"] = imageErr.AccountEmail, imageErr.ConversationID
+			detail["error"] = firstErr.Error()
 		}
 		callLog.Save("调用失败", "failed", detail)
-		return nil, err
+		if firstErr == nil {
+			firstErr = errors.New("no image generated")
+		}
+		return nil, firstErr
 	}
-	urls := make([]string, 0, len(results))
+	urls := make([]string, 0, success)
 	for _, result := range results {
-		urls = append(urls, result.URL)
+		if result.URL != "" {
+			urls = append(urls, result.URL)
+		}
 	}
-	callLog.Save("调用完成", "success", map[string]any{"urls": urls})
+	detail := map[string]any{"urls": urls, "requested": request.Count, "success": success}
+	if success < request.Count {
+		reasons := make([]string, 0, request.Count-success)
+		for _, result := range results {
+			if result.URL == "" && result.Error != "" {
+				reasons = append(reasons, result.Error)
+			}
+		}
+		detail["failed"] = reasons
+		callLog.Save("部分成功", "success", detail)
+	} else {
+		callLog.Save("调用完成", "success", detail)
+	}
 	return results, nil
 }
 
@@ -429,11 +465,24 @@ func newImageError(err error) *ImageError {
 	if errors.As(err, &imageErr) {
 		return imageErr
 	}
-	// 上游 prepare 接口对会话准备参数返回 400/422 时与账号无关，换号重试没有意义。
+	// 优先看 HTTP 状态码：上游换措辞时字符串匹配会误判，把内容违规当成可重试，
+	// 结果是换账号再打一次、白烧一次额度。
 	var upstreamErr *chatgpt.UpstreamHTTPError
-	if errors.As(err, &upstreamErr) && upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity) {
-		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
+	if errors.As(err, &upstreamErr) {
+		body := strings.ToLower(upstreamErr.Body)
+		switch {
+		case upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity):
+			// 会话准备参数被拒与账号无关，换号没有意义
+			return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
+		case upstreamErr.StatusCode == http.StatusTooManyRequests:
+			return &ImageError{Err: errors.New("no available image quota"), Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota"}
+		case upstreamErr.StatusCode == http.StatusUnauthorized || upstreamErr.StatusCode == http.StatusForbidden:
+			return &ImageError{Err: err, Status: upstreamErr.StatusCode, Type: "invalid_request_error", Code: "upstream_auth_failed"}
+		case upstreamErr.StatusCode == http.StatusBadRequest && (strings.Contains(body, "policy") || strings.Contains(body, "safety") || strings.Contains(body, "违规")):
+			return &ImageError{Err: err, Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "content_policy_violation"}
+		}
 	}
+	// 没有状态码时退回到文案判断（老行为，只作兜底）
 	message := strings.ToLower(err.Error())
 	if strings.Contains(message, "图片额度") || strings.Contains(message, "no available") && strings.Contains(message, "image quota") {
 		return &ImageError{Err: errors.New("no available image quota"), Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
@@ -446,7 +495,11 @@ func newImageError(err error) *ImageError {
 
 // imageRetryable 判断换账号重试是否有意义：内容违规和上游准备参数被拒绝都与账号无关。
 func imageRetryable(err *ImageError) bool {
-	return err.Code != "content_policy_violation" && err.Code != "upstream_prepare_rejected"
+	switch err.Code {
+	case "content_policy_violation", "upstream_prepare_rejected", "image_storage_failed":
+		return false
+	}
+	return true
 }
 
 func imageValue(values []string, index int, fallback string) string {

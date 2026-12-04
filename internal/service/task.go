@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -17,9 +18,12 @@ const maxActiveTasks = 20
 var ErrTooManyTasks = errors.New("进行中的任务太多了，请等一部分完成后再提交")
 
 type TaskService struct {
-	repo     *repository.Repository
-	ai       *AIService
-	config   *config.Config
+	repo   *repository.Repository
+	ai     *AIService
+	config *config.Config
+
+	cleanupMu   sync.Mutex
+	lastCleanup time.Time
 }
 
 func NewTaskService(repo *repository.Repository, ai *AIService, config *config.Config) *TaskService {
@@ -27,8 +31,12 @@ func NewTaskService(repo *repository.Repository, ai *AIService, config *config.C
 }
 
 func (s *TaskService) List(ctx context.Context, ownerID string, ids []int64, types []string) ([]repository.Task, []int64, error) {
-	if err := s.CleanupExpired(ctx); err != nil {
-		return nil, nil, err
+	// 清理按分钟节流：前端每秒轮询一次，不能每次都跑一遍过期删除。
+	// 清理失败也不该让读接口报错，记一条日志继续返回数据。
+	if s.cleanupDue() {
+		if err := s.CleanupExpired(ctx); err != nil {
+			log.Printf("[task] 过期任务清理失败: %v", err)
+		}
 	}
 	items, err := s.repo.Tasks(ctx, ownerID, ids, types)
 	if err != nil {
@@ -89,49 +97,112 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 }
 
 func (s *TaskService) runImage(identity Identity, task repository.Task, request ImageRequest) {
-	// 后台 goroutine 的 panic 不会被 gin.Recovery 接住，单实例上等于整站退出；
-	// 兜住以后至少把这张卡片标成失败，进程和其他任务继续跑。
+	// 数据库写入用独立的 context：整单超时后 runCtx 会被取消，不能拿它写库。
+	dbCtx := context.Background()
+	var mu sync.Mutex
+	snapshot := func() repository.Task {
+		mu.Lock()
+		defer mu.Unlock()
+		return task
+	}
 	defer func() {
 		if value := recover(); value != nil {
 			now := time.Now().UTC()
+			mu.Lock()
 			task.Status, task.Error, task.Progress, task.EndedAt, task.UpdatedAt = "error", fmt.Sprintf("生成过程异常，请重试：%v", value), "", &now, now
-			s.repo.SaveTask(context.Background(), task)
+			item := task
+			mu.Unlock()
+			s.repo.SaveTask(dbCtx, item)
 			log.Printf("[task] 生图任务 panic: %v", value)
 		}
 	}()
-	ctx := context.Background()
+
+	// 整单超时：轮询自己有超时，但上传、下载、建会话任一环节挂住，任务会一直停在"调用中"。
+	timeout := time.Duration(max(1, s.config.Image.PollTimeoutSeconds)) * 3 * time.Second
+	if timeout < 3*time.Minute {
+		timeout = 3 * time.Minute
+	}
+	runCtx, cancel := context.WithTimeout(dbCtx, timeout)
+	defer cancel()
+
 	now := time.Now().UTC()
+	mu.Lock()
 	task.Status, task.Progress, task.StartedAt, task.UpdatedAt = "running", "正在排队", &now, now
-	s.repo.SaveTask(ctx, task)
+	mu.Unlock()
+	s.repo.SaveTask(dbCtx, snapshot())
 	started := time.Now()
 	callLog := s.ai.logs.NewCallLog(identity, map[string]string{"image_generation": "/api/tasks/image-generation", "image_edit": "/api/tasks/image-edit"}[task.Type], task.Model, task.Type+" ", task.Prompt, started)
+	// 多张图是并行生成的，进度回调用锁保护共享的任务状态，避免并发写出现跳回旧文案。
 	request.Progress = func(stage string) {
+		mu.Lock()
 		task.Progress = stage
 		task.UpdatedAt = time.Now().UTC()
-		s.repo.SaveTask(ctx, task)
+		item := task
+		mu.Unlock()
+		s.repo.SaveTask(dbCtx, item)
 	}
-	results, err := s.ai.Images(ctx, request, callLog)
+	results, err := s.ai.Images(runCtx, request, callLog)
 	ended := time.Now().UTC()
 	duration := int(time.Since(started).Milliseconds())
+	mu.Lock()
 	task.EndedAt, task.UpdatedAt, task.DurationMS = &ended, ended, &duration
+	mu.Unlock()
 	if err != nil {
+		message := err.Error()
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			message = fmt.Sprintf("生成超时（超过 %d 秒），请重试：%s", int(timeout.Seconds()), message)
+		}
+		mu.Lock()
 		var imageErr *ImageError
 		if errors.As(err, &imageErr) {
 			task.ConversationID = imageErr.ConversationID
 			task.AccountEmail = imageErr.AccountEmail
 		}
-		task.Status, task.Error, task.Progress = "error", err.Error(), ""
-		s.repo.SaveTask(ctx, task)
+		task.Status, task.Error, task.Progress = "error", message, ""
+		mu.Unlock()
+		s.repo.SaveTask(dbCtx, snapshot())
 		return
 	}
+	// 部分成功：成功的张数照常写入结果，失败张只记为错误说明，不再让整批变红。
 	output := make([]repository.TaskResult, 0, len(results))
-	for index, result := range results {
-		output = append(output, repository.TaskResult{TaskID: task.ID, Position: index, Type: "image", Name: "image-" + strconv.Itoa(index+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png", Width: result.Width, Height: result.Height})
+	failures := make([]string, 0, len(results))
+	for _, result := range results {
+		if result.URL == "" {
+			if result.Error != "" {
+				failures = append(failures, result.Error)
+			}
+			continue
+		}
+		output = append(output, repository.TaskResult{TaskID: task.ID, Position: len(output), Type: "image", Name: "image-" + strconv.Itoa(len(output)+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png", Width: result.Width, Height: result.Height})
 	}
-	s.repo.ReplaceTaskResults(ctx, task.ID, output)
-	task.InputTokens, task.OutputTokens, task.TotalTokens = imageTaskUsage(request, results)
+	if len(output) == 0 {
+		mu.Lock()
+		task.Status, task.Error, task.Progress = "error", "没有生成出图片，请重试", ""
+		mu.Unlock()
+		s.repo.SaveTask(dbCtx, snapshot())
+		return
+	}
+	s.repo.ReplaceTaskResults(dbCtx, task.ID, output)
+	input, outputTokens, total := imageTaskUsage(request, results)
+	mu.Lock()
+	task.InputTokens, task.OutputTokens, task.TotalTokens = input, outputTokens, total
 	task.Status, task.Progress = "success", ""
-	s.repo.SaveTask(ctx, task)
+	if len(failures) > 0 {
+		task.Error = fmt.Sprintf("有 %d 张没生成成功：%s", len(failures), failures[0])
+	}
+	mu.Unlock()
+	s.repo.SaveTask(dbCtx, snapshot())
+}
+
+// cleanupDue 每分钟最多清理一次，返回本次是否轮到清理。
+func (s *TaskService) cleanupDue() bool {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	if time.Since(s.lastCleanup) < time.Minute {
+		return false
+	}
+	s.lastCleanup = time.Now()
+	return true
 }
 
 func (s *TaskService) CleanupExpired(ctx context.Context) error {

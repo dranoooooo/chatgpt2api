@@ -5,6 +5,29 @@ import { EventSourceParserStream } from "/vendor/eventsource-stream.esm.js";
 /* ---------- 请求与登录态 ---------- */
 const SESSION_KEY = "chatgpt2api_session";
 
+/**
+ * 移动端禁止整页缩放。iOS Safari 会忽略 viewport 里的 maximum-scale / user-scalable，
+ * 光靠 <meta> 和输入框 16px 只能防"聚焦放大"，防不住双指捏合；这里拦掉 Safari 的
+ * gesture 事件和双指 touchmove。单指滑动、滚动、内部查看器的手势都不受影响。
+ */
+const lockPageZoom = () => {
+  const blockPinch = (event) => {
+    if (!event.touches || event.touches.length < 2) return;
+    if (event.cancelable) event.preventDefault();
+  };
+  ["gesturestart", "gesturechange", "gestureend"].forEach((name) => {
+    document.addEventListener(name, (event) => { if (event.cancelable) event.preventDefault(); }, { passive: false });
+  });
+  document.addEventListener("touchmove", blockPinch, { passive: false });
+  // 双击缩放只在触屏设备上拦，桌面上双击选词要保留
+  if (window.matchMedia("(pointer: coarse)").matches) {
+    document.addEventListener("dblclick", (event) => {
+      if (event.cancelable && event.target.closest && !event.target.closest(".lightbox")) event.preventDefault();
+    }, { passive: false });
+  }
+};
+lockPageZoom();
+
 const session = {
   get: () => JSON.parse(localStorage.getItem(SESSION_KEY)),
   set: (value) => localStorage.setItem(SESSION_KEY, JSON.stringify(value)),
@@ -661,11 +684,11 @@ Alpine.data("overview", () => {
 /* ---------- 页面：chat ---------- */
 /** 生图真实步骤：与后端 ai.go 里 stage() 上报的文案一一对应，卡片按当前文案点亮到第几步。 */
 const imageStages = [
-  { label: "确认账号额度", match: ["正在确认账号额度", "已选择账号"] },
-  { label: "提交请求", match: ["正在提交提示词", "正在上传参考图", "正在请求 Codex"] },
-  { label: "等待上游出图", match: ["上游已返回", "等待上游出图"] },
+  { label: "确认账号额度", match: ["正在确认账号额度", "已选择账号", "等待账号"] },
+  { label: "提交请求", match: ["正在提交提示词", "正在上传参考图", "正在请求 Codex", "正在准备请求"] },
+  { label: "等待上游出图", match: ["上游已返回", "正在检查图片", "等待上游出图"] },
   { label: "下载图片", match: ["正在下载图片"] },
-  { label: "保存图片", match: ["正在保存图片"] },
+  { label: "保存图片", match: ["正在保存图片", "正在上传图床"] },
 ];
 /** 未命中任何已知文案时，用兜底文案而不是显示后端原始字符串，避免把内部措辞漏给用户。 */
 const taskStage = (part) => {
@@ -673,7 +696,7 @@ const taskStage = (part) => {
   if (part.status === "queued") return { step: 1, label: "排队中 · 等待空闲名额" };
   const progress = part.progress || "";
   const index = imageStages.findIndex((stage) => stage.match.some((word) => progress.includes(word)));
-  if (index < 0) return { step: 1, label: progress || "准备中" };
+  if (index < 0) return { step: 1, label: "准备中" };
   return { step: index + 1, label: `第 ${index + 1}/5 步 · ${imageStages[index].label}` };
 };
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
@@ -2401,12 +2424,50 @@ Alpine.data("lightboxZoom", () => ({
   points: new Map(),
   pinch: null,
   drag: null,
+  swipe: null,
   lastTap: 0,
   moved: false,
 
   init() {
     this.$watch("$store.lightbox.index", () => this.reset());
-    this.$watch("$store.lightbox.open", (open) => { if (!open) this.reset(); });
+    this.$watch("$store.lightbox.open", (open) => { if (!open) this.reset(); else this.mountZoom(); });
+    this.mountZoom();
+  },
+
+  /** 工具栏补一组放大/缩小按钮：手势失灵或单手操作时也能改倍率。 */
+  mountZoom() {
+    const bar = this.$el.querySelector(".lightbox-bar");
+    if (!bar || bar.querySelector(".lightbox-zoom")) return;
+    const group = document.createElement("div");
+    group.className = "row row-xs lightbox-zoom";
+    const make = (label, tip, handler) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-sm btn-circle";
+      button.setAttribute("aria-label", tip);
+      button.textContent = label;
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        handler();
+      });
+      group.append(button);
+      return button;
+    };
+    this.zoomOut = make("−", "缩小", () => this.setScale(this.scale / 1.4));
+    this.zoomIn = make("＋", "放大", () => this.setScale(this.scale * 1.4));
+    bar.insertBefore(group, bar.firstChild);
+    this.mountHint();
+    this.render();
+  },
+
+  /** 首次打开给一行手势说明，几秒后自动淡出，不挡图。 */
+  mountHint() {
+    if (this.$el.querySelector(".lightbox-hint")) return;
+    const hint = document.createElement("div");
+    hint.className = "lightbox-hint";
+    hint.textContent = "双指缩放 · 双击放大 · 左右滑动切换 · 点空白关闭";
+    this.$el.appendChild(hint);
+    setTimeout(() => hint.remove(), 4200);
   },
 
   frame() {
@@ -2420,9 +2481,13 @@ Alpine.data("lightboxZoom", () => ({
 
   render() {
     const image = this.frame();
-    if (!image) return;
-    image.style.transform = this.scale === 1 ? "" : `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
-    image.style.cursor = this.scale > 1 ? (this.drag ? "grabbing" : "grab") : "zoom-in";
+    if (image) {
+      image.style.transform = this.scale === 1 ? "" : `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
+      image.style.cursor = this.scale > 1 ? (this.drag ? "grabbing" : "grab") : "zoom-in";
+    }
+    // 图片由 x-if 动态生成，初始化时可能还没有，按钮状态不能跟着 early return 丢掉。
+    if (this.zoomIn) this.zoomIn.disabled = this.scale >= 6;
+    if (this.zoomOut) this.zoomOut.disabled = this.scale <= 1.001;
   },
 
   reset() {
@@ -2430,6 +2495,7 @@ Alpine.data("lightboxZoom", () => ({
     this.tx = 0;
     this.ty = 0;
     this.drag = null;
+    this.swipe = null;
     this.pinch = null;
     this.points.clear();
     this.moved = false;
@@ -2478,60 +2544,116 @@ Alpine.data("lightboxZoom", () => ({
   onDown(event) {
     if (event.target.closest("button, a, .lightbox-bar") || !this.frame()) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
-    this.points.set(event.pointerId, this.point(event));
+    const point = this.point(event);
+    this.points.set(event.pointerId, point);
     if (this.points.size === 2) {
       const [first, second] = [...this.points.values()];
-      this.pinch = { distance: Math.hypot(first.x - second.x, first.y - second.y) || 1, scale: this.scale, mid: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 } };
+      this.pinch = {
+        distance: Math.hypot(first.x - second.x, first.y - second.y) || 1,
+        scale: this.scale,
+        mid: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
+        tx: this.tx,
+        ty: this.ty,
+      };
       this.drag = null;
-    } else if (this.scale > 1) {
-      const point = this.point(event);
-      this.drag = { x: point.x, y: point.y, tx: this.tx, ty: this.ty };
-      this.moved = false;
-      this.render();
+      this.swipe = null;
+      return;
     }
+    if (this.points.size > 2) return;
+    // 单指：放大时平移；原尺寸时只记录起点，用来判断左右滑动切换
+    this.moved = false;
+    this.drag = this.scale > 1 ? { x: point.x, y: point.y, tx: this.tx, ty: this.ty } : null;
+    this.swipe = this.scale <= 1 ? { x: point.x, y: point.y, moved: false } : null;
+    this.render();
   },
 
   onMove(event) {
     if (!this.points.has(event.pointerId)) return;
-    this.points.set(event.pointerId, this.point(event));
+    const point = this.point(event);
+    this.points.set(event.pointerId, point);
     if (this.pinch && this.points.size === 2) {
       const [first, second] = [...this.points.values()];
       const distance = Math.hypot(first.x - second.x, first.y - second.y) || 1;
+      const mid = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
       this.setScale(this.pinch.scale * (distance / this.pinch.distance), this.pinch.mid.x, this.pinch.mid.y);
+      // 双指在放大状态下也能一起拖，手不用先松开再换单指
+      if (this.scale > 1) {
+        this.tx = this.pinch.tx + (mid.x - this.pinch.mid.x);
+        this.ty = this.pinch.ty + (mid.y - this.pinch.mid.y);
+        this.clamp();
+        this.render();
+      }
       event.preventDefault();
       return;
     }
-    if (!this.drag) return;
-    const point = this.point(event);
-    const dx = point.x - this.drag.x;
-    const dy = point.y - this.drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 6) this.moved = true;
-    this.tx = this.drag.tx + dx;
-    this.ty = this.drag.ty + dy;
-    this.clamp();
-    this.render();
-    event.preventDefault();
+    if (this.drag) {
+      const dx = point.x - this.drag.x;
+      const dy = point.y - this.drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 6) this.moved = true;
+      this.tx = this.drag.tx + dx;
+      this.ty = this.drag.ty + dy;
+      this.clamp();
+      this.render();
+      event.preventDefault();
+      return;
+    }
+    if (this.swipe) {
+      const dx = point.x - this.swipe.x;
+      const dy = point.y - this.swipe.y;
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+        this.swipe.moved = true;
+        event.preventDefault();
+      }
+    }
   },
 
   onUp(event) {
     if (!this.points.has(event.pointerId)) return;
+    const point = this.point(event);
     this.points.delete(event.pointerId);
     if (this.points.size < 2) this.pinch = null;
-    const wasDragging = Boolean(this.drag);
+    const swipe = this.swipe;
     this.drag = null;
-    // 触屏双击放大/复位；拖动过就不当成点击。
-    if (!wasDragging && !this.moved && event.pointerType === "touch") {
-      const point = this.point(event);
+    this.swipe = null;
+
+    // 原尺寸下横向滑动 → 上一张 / 下一张，符合手机看图的直觉
+    if (swipe && swipe.moved && this.scale <= 1) {
+      const dx = point.x - swipe.x;
+      const dy = point.y - swipe.y;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        this.slide(dx < 0 ? 1 : -1);
+        this.moved = false;
+        return;
+      }
+    }
+
+    // 触屏单击：放大状态下复位；原尺寸下不做任何事（关闭只点空白或按钮，避免误关）
+    // 只有真的拖动过才算手势；放大状态下的"点一下"要能复位，不能被当成拖拽起点丢掉
+    if (!this.moved && event.pointerType === "touch") {
       const now = Date.now();
       if (now - this.lastTap < 300) {
         this.lastTap = 0;
         this.toggle(point.x, point.y);
       } else {
         this.lastTap = now;
+        setTimeout(() => {
+          if (this.lastTap !== now) return;
+          this.lastTap = 0;
+          if (this.scale > 1.01) this.reset();
+        }, 320);
       }
     }
     this.moved = false;
     this.render();
+  },
+
+  /** 切换到上一张/下一张，越界不动。 */
+  slide(step) {
+    const store = this.$store.lightbox;
+    const next = store.index + step;
+    if (next < 0 || next >= store.images.length) return;
+    store.index = next;
+    this.reset();
   },
 
   onDouble(event) {

@@ -32,6 +32,10 @@ func ImageUsage(request ImageRequest, results []ImageResult) map[string]any {
 	fallbackWidth, fallbackHeight := parseImageSize(request.Size)
 	output := 0
 	for _, result := range results {
+		// 部分成功时失败位没有图，不该按一张图计入输出 token
+		if result.B64 == "" && result.Error != "" {
+			continue
+		}
 		width, height := fallbackWidth, fallbackHeight
 		if data, err := base64.StdEncoding.DecodeString(result.B64); err == nil {
 			if resultWidth, resultHeight, ok := imageDimensions(data); ok {

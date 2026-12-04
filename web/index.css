@@ -2552,3 +2552,50 @@ button.nav-item {
   font-size: var(--text-xs);
   background: var(--color-surface-muted);
 }
+/* ---------- 触屏兜底：任何输入控件（含动态生成的搜索框/数字框）字号都不低于 16px ----------
+   iOS 判定依据只有输入框自身的计算字号：>=16px 才不会在聚焦时把整页放大。
+   用 pointer: coarse 覆盖所有尺寸的触屏设备，横屏/宽屏/内嵌浏览器也不会漏。 */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea,
+  .input,
+  .select,
+  .textarea,
+  .composer-input,
+  .field input,
+  .field textarea,
+  .field select {
+    font-size: max(16px, 1em);
+  }
+}
+/* 查看器工具栏的缩放按钮组 */
+.lightbox-zoom {
+  gap: var(--space-1);
+}
+
+.lightbox-zoom .btn[disabled] {
+  opacity: 0.35;
+}
+
+/* 打开查看器时的一行手势说明，几秒后淡出 */
+.lightbox-hint {
+  position: absolute;
+  bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90vw;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-full);
+  background: rgb(0 0 0 / 55%);
+  color: var(--color-text-inverse);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: lightbox-hint-fade 4.2s ease forwards;
+}
+
+@keyframes lightbox-hint-fade {
+  0%, 72% { opacity: 1; }
+  100% { opacity: 0; }
+}
