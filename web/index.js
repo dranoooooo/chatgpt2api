@@ -112,6 +112,30 @@ const readDataUrl = (file) => new Promise((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
+/**
+ * 参考图缩略版：只给会话记录和草稿用。
+ * 原图 base64 会写进 messages，几 MB 一张，每次对账都要整条会话重写；
+ * 这里压到最长边 768、JPEG 0.78，通常 60–100KB：既能在记录里看清参考图，
+ * 又保留了“复用这一轮”拿去做图时够用的清晰度。
+ */
+const downscale = (src, max = 768) => new Promise((resolve) => {
+  const image = new Image();
+  image.onload = () => {
+    try {
+      const scale = Math.min(1, max / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL("image/jpeg", 0.78));
+    } catch {
+      resolve(src);
+    }
+  };
+  image.onerror = () => resolve(src);
+  image.src = src;
+});
+
 async function urlToFile(url, name) {
   const blob = await (await fetch(url)).blob();
   return new File([blob], name, { type: blob.type });
@@ -635,13 +659,31 @@ Alpine.data("overview", () => {
 });
 
 /* ---------- 页面：chat ---------- */
-const progressLabels = { getting_account: "确认可用账号", uploading: "上传图片", bootstrapping: "预热首页", getting_token: "获取凭证", preparing_conversation: "准备会话", starting_generation: "启动生成", generating: "生成中", receiving_image: "接收图片" };
+/** 生图真实步骤：与后端 ai.go 里 stage() 上报的文案一一对应，卡片按当前文案点亮到第几步。 */
+const imageStages = [
+  { label: "确认账号额度", match: ["正在确认账号额度", "已选择账号"] },
+  { label: "提交请求", match: ["正在提交提示词", "正在上传参考图", "正在请求 Codex"] },
+  { label: "等待上游出图", match: ["上游已返回", "等待上游出图"] },
+  { label: "下载图片", match: ["正在下载图片"] },
+  { label: "保存图片", match: ["正在保存图片"] },
+];
+/** 未命中任何已知文案时，用兜底文案而不是显示后端原始字符串，避免把内部措辞漏给用户。 */
+const taskStage = (part) => {
+  if (part.status === "success") return { step: 5, label: "已完成" };
+  if (part.status === "queued") return { step: 1, label: "排队中 · 等待空闲名额" };
+  const progress = part.progress || "";
+  const index = imageStages.findIndex((stage) => stage.match.some((word) => progress.includes(word)));
+  if (index < 0) return { step: 1, label: progress || "准备中" };
+  return { step: index + 1, label: `第 ${index + 1}/5 步 · ${imageStages[index].label}` };
+};
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
 const running = (part) => part.status === "queued" || part.status === "running";
-const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, created_at: task.created_at, started_at: task.started_at, width: task.results[0]?.width, height: task.results[0]?.height, url: task.results[0]?.url, error: task.error });
-const thumbUrl = (url) => url && url.includes("/images/") ? url.replace("/images/", "/image-thumbnails/") : url;
+const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, created_at: task.created_at, started_at: task.started_at, width: task.results[0]?.width, height: task.results[0]?.height, url: task.results[0]?.url, error: task.error, confirmed: task.status === "error" });
+// 缩略图带尺寸版本号：响应是 immutable 缓存，不加版本改了尺寸老浏览器也看不到新图。
+const thumbUrl = (url) => url && url.includes("/images/") ? url.replace("/images/", "/image-thumbnails/").replace(/\?v=\d+$/, "") + "?v=480" : url;
 const sameImagePart = (a, b) => Boolean(a && b) && a.task_id === b.task_id && a.status === b.status && a.url === b.url && a.progress === b.progress && a.error === b.error && a.width === b.width && a.height === b.height;
-const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
+// 写进会话记录的一律用缩略版，避免几 MB 的 base64 反复回写；发给接口的仍用原图。
+const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.preview || image.url } }))] : text;
 const sizeOf = (settings) => settings.ratio === "auto" ? "auto" : ratios.find(([value]) => value === settings.ratio).slice(1, 3).join("x");
 const fromUrl = async (url, name) => ({ id: uid(), name, url, file: await urlToFile(url, name) });
 
@@ -674,7 +716,7 @@ Alpine.data("chat", () => {
     ],
     formats: [["mp3", "MP3"], ["opus", "Opus"], ["aac", "AAC"], ["flac", "FLAC"], ["wav", "WAV"]],
     ratios,
-    progressLabels,
+    taskStage,
     mode: "image",
     type: "image",
     list: [],
@@ -737,7 +779,8 @@ Alpine.data("chat", () => {
     /** 草稿持久化：提示词和参考图在刷新、切换会话后仍保留。 */
     saveDraft() {
       try {
-        draft.set({ input: this.input, images: this.images.map(({ id, name, url }) => ({ id, name, url })) });
+        // 草稿只存缩略版：localStorage 只有 5MB，原图 base64 会直接超限，导致整份草稿静默丢失。
+      draft.set({ input: this.input, images: this.images.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })) });
       } catch { /* 本地存储不足时仅保留在当前页面 */ }
     },
 
@@ -904,7 +947,8 @@ Alpine.data("chat", () => {
         const images = await Promise.all([...files].map(async (file) => {
           if (!file.type.startsWith("image/")) throw new Error(`${file.name} 不是图片文件`);
           if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 超过 10MB`);
-          return { id: uid(), name: file.name, url: await readDataUrl(file), file };
+          const url = await readDataUrl(file);
+          return { id: uid(), name: file.name, url, preview: await downscale(url), file };
         }));
         this.images.push(...images);
         this.saveDraft();
@@ -1032,7 +1076,7 @@ Alpine.data("chat", () => {
     },
 
     async runImageTurn(prompt, model, settings, refs) {
-      const turn = { prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url }) => ({ id, name, url })) };
+      const turn = { prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })) };
       const extra = { image_settings: turn.settings };
       this.imageActive++;
       this.submitting++;
@@ -1065,10 +1109,29 @@ Alpine.data("chat", () => {
         }
 
         // 发送后保留输入框里的提示词和参考图，便于继续追问/二次生成。
-        const first = await this.submitImage(prompt, model, settings, refs);
-        const tasks = [first, ...await Promise.all(Array.from({ length: settings.count - 1 }, () => this.submitImage(prompt, model, settings, refs, first.history_id || first.id, first.turn_id || first.id)))];
-        const ids = tasks.map((task) => String(task.id));
-        parts = tasks.map((task, index) => imagePart(task, index + 1, tasks.length, settings.ratio));
+        // 多张提交用 allSettled 收口：部分成功时只把失败的那几张标错，
+        // 否则一张 429 会把已经在跑、已经扣额度的任务一起标成失败，用户重试就多出一批图。
+        const created = [];
+        let submitError = null;
+        let first = null;
+        try {
+          first = await this.submitImage(prompt, model, settings, refs);
+          created.push(first);
+        } catch (error) {
+          submitError = error;
+        }
+        if (first) {
+          const rest = await Promise.allSettled(Array.from({ length: settings.count - 1 }, () => this.submitImage(prompt, model, settings, refs, first.history_id || first.id, first.turn_id || first.id)));
+          for (const result of rest) {
+            if (result.status === "fulfilled") created.push(result.value);
+            else submitError = submitError || result.reason;
+          }
+        }
+        if (!created.length) throw submitError || new Error("提交失败");
+        const ids = created.map((task) => String(task.id));
+        parts = Array.from({ length: settings.count }, (_, index) => created[index]
+          ? imagePart(created[index], index + 1, settings.count, settings.ratio)
+          : { ...placeholderParts[index], status: "error", error: submitError?.message || "提交失败" });
         // 任务已提交后就停止按钮转圈；后续出图状态由卡片和后台轮询展示。
         this.submitting--;
         this.loading = false;
@@ -1102,8 +1165,9 @@ Alpine.data("chat", () => {
       try {
         while (!this.gone) {
           if (this.activeId !== id) break;
-          // 除已成功的卡片外都纳入对账：前端曾因网络问题误标为失败的卡片，回到会话后仍能从后端拉回真实结果。
-          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => !["success", "error"].includes(part.status) && isRealTaskId(part.task_id)).map((part) => part.task_id);
+          // 只有 success 才不再对账：真实 task_id 的 error 卡也要继续查，
+          // 因为前端可能只是保存/请求失败被误标，后端其实已经出图。
+          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && !(part.status === "error" && part.confirmed) && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
           await sleep(1000);
           if (this.gone || this.activeId !== id) break;
@@ -2328,6 +2392,154 @@ Alpine.store("confirm", {
 });
 
 Alpine.store("lightbox", { open: false, images: [], index: 0, zoom: false });
+
+/** 图片查看器手势：滚轮/双指缩放、放大后拖动、双击在 1x 与 2.5x 之间切换。 */
+Alpine.data("lightboxZoom", () => ({
+  scale: 1,
+  tx: 0,
+  ty: 0,
+  points: new Map(),
+  pinch: null,
+  drag: null,
+  lastTap: 0,
+  moved: false,
+
+  init() {
+    this.$watch("$store.lightbox.index", () => this.reset());
+    this.$watch("$store.lightbox.open", (open) => { if (!open) this.reset(); });
+  },
+
+  frame() {
+    return this.$el.querySelector("img");
+  },
+
+  point(event) {
+    const rect = this.$el.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  },
+
+  render() {
+    const image = this.frame();
+    if (!image) return;
+    image.style.transform = this.scale === 1 ? "" : `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
+    image.style.cursor = this.scale > 1 ? (this.drag ? "grabbing" : "grab") : "zoom-in";
+  },
+
+  reset() {
+    this.scale = 1;
+    this.tx = 0;
+    this.ty = 0;
+    this.drag = null;
+    this.pinch = null;
+    this.points.clear();
+    this.moved = false;
+    this.lastTap = 0;
+    this.render();
+  },
+
+  /** 放大后允许平移的边界：图片超出视口的那部分的一半。 */
+  clamp() {
+    const image = this.frame();
+    if (!image) return;
+    const limitX = Math.max(0, (image.offsetWidth * this.scale - this.$el.clientWidth) / 2);
+    const limitY = Math.max(0, (image.offsetHeight * this.scale - this.$el.clientHeight) / 2);
+    this.tx = Math.min(limitX, Math.max(-limitX, this.tx));
+    this.ty = Math.min(limitY, Math.max(-limitY, this.ty));
+  },
+
+  setScale(next, cx, cy) {
+    const previous = this.scale;
+    this.scale = Math.min(6, Math.max(1, next));
+    if (this.scale === 1) {
+      this.tx = 0;
+      this.ty = 0;
+    } else {
+      const centerX = (cx ?? this.$el.clientWidth / 2) - this.$el.clientWidth / 2;
+      const centerY = (cy ?? this.$el.clientHeight / 2) - this.$el.clientHeight / 2;
+      const ratio = this.scale / previous;
+      this.tx = centerX - (centerX - this.tx) * ratio;
+      this.ty = centerY - (centerY - this.ty) * ratio;
+      this.clamp();
+    }
+    this.render();
+  },
+
+  toggle(cx, cy) {
+    this.setScale(this.scale > 1.01 ? 1 : 2.5, cx, cy);
+  },
+
+  onWheel(event) {
+    if (!this.$store.lightbox.open) return;
+    event.preventDefault();
+    const point = this.point(event);
+    this.setScale(this.scale * (event.deltaY < 0 ? 1.18 : 1 / 1.18), point.x, point.y);
+  },
+
+  onDown(event) {
+    if (event.target.closest("button, a, .lightbox-bar") || !this.frame()) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    this.points.set(event.pointerId, this.point(event));
+    if (this.points.size === 2) {
+      const [first, second] = [...this.points.values()];
+      this.pinch = { distance: Math.hypot(first.x - second.x, first.y - second.y) || 1, scale: this.scale, mid: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 } };
+      this.drag = null;
+    } else if (this.scale > 1) {
+      const point = this.point(event);
+      this.drag = { x: point.x, y: point.y, tx: this.tx, ty: this.ty };
+      this.moved = false;
+      this.render();
+    }
+  },
+
+  onMove(event) {
+    if (!this.points.has(event.pointerId)) return;
+    this.points.set(event.pointerId, this.point(event));
+    if (this.pinch && this.points.size === 2) {
+      const [first, second] = [...this.points.values()];
+      const distance = Math.hypot(first.x - second.x, first.y - second.y) || 1;
+      this.setScale(this.pinch.scale * (distance / this.pinch.distance), this.pinch.mid.x, this.pinch.mid.y);
+      event.preventDefault();
+      return;
+    }
+    if (!this.drag) return;
+    const point = this.point(event);
+    const dx = point.x - this.drag.x;
+    const dy = point.y - this.drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 6) this.moved = true;
+    this.tx = this.drag.tx + dx;
+    this.ty = this.drag.ty + dy;
+    this.clamp();
+    this.render();
+    event.preventDefault();
+  },
+
+  onUp(event) {
+    if (!this.points.has(event.pointerId)) return;
+    this.points.delete(event.pointerId);
+    if (this.points.size < 2) this.pinch = null;
+    const wasDragging = Boolean(this.drag);
+    this.drag = null;
+    // 触屏双击放大/复位；拖动过就不当成点击。
+    if (!wasDragging && !this.moved && event.pointerType === "touch") {
+      const point = this.point(event);
+      const now = Date.now();
+      if (now - this.lastTap < 300) {
+        this.lastTap = 0;
+        this.toggle(point.x, point.y);
+      } else {
+        this.lastTap = now;
+      }
+    }
+    this.moved = false;
+    this.render();
+  },
+
+  onDouble(event) {
+    if (event.target.closest("button, a, .lightbox-bar")) return;
+    const point = this.point(event);
+    this.toggle(point.x, point.y);
+  },
+}));
 
 Alpine.magic("time", () => fmtTime);
 Alpine.magic("short", () => fmtShort);
