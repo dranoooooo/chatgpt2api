@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -49,22 +50,58 @@ func telegramFromEnv() (telegramSettings, bool) {
 	return settings, true
 }
 
-// notifyTelegram 把生成好的图片直接推送到 Telegram 频道/群。
-// 异步执行，失败只记录日志，不影响本地/WebDAV 保存。
+// telegramQueue 单 worker 串行发送：同一 chat 的限流约 1 条/秒，
+// 三张图并发直发基本必吃 429，而且回退发文件会再撞一次，图就静默丢了。
+var telegramQueue = make(chan telegramJob, 32)
+
+type telegramJob struct {
+	data []byte
+	name string
+}
+
+func init() {
+	go func() {
+		for job := range telegramQueue {
+			settings, ok := telegramFromEnv()
+			if !ok {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+			err := sendTelegramImage(ctx, settings, job.data, job.name)
+			cancel()
+			var apiErr *telegramError
+			if errors.As(err, &apiErr) && apiErr.status == http.StatusTooManyRequests {
+				wait := time.Duration(apiErr.retryAfter) * time.Second
+				if wait <= 0 || wait > 30*time.Second {
+					wait = 3 * time.Second
+				}
+				time.Sleep(wait)
+				ctx, cancel = context.WithTimeout(context.Background(), 150*time.Second)
+				err = sendTelegramImage(ctx, settings, job.data, job.name)
+				cancel()
+			}
+			if err != nil {
+				log.Printf("[telegram] 图片推送失败: %v", err)
+			} else {
+				log.Printf("[telegram] 图片已推送: %s", job.name)
+			}
+			// 相邻两条之间留出间隔，避免连续触发限流。
+			time.Sleep(time.Second)
+		}
+	}()
+}
+
+// notifyTelegram 把生成好的图片排进推送队列。
+// 只做入队，不阻塞生图流程；队列满时直接丢弃并记日志，避免内存随图片堆积。
 func (s *ImageService) notifyTelegram(data []byte, name string) {
-	settings, ok := telegramFromEnv()
-	if !ok {
+	if _, ok := telegramFromEnv(); !ok {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-		if err := sendTelegramImage(ctx, settings, data, name); err != nil {
-			log.Printf("[telegram] 图片推送失败: %v", err)
-			return
-		}
-		log.Printf("[telegram] 图片已推送: %s", name)
-	}()
+	select {
+	case telegramQueue <- telegramJob{data: data, name: name}:
+	default:
+		log.Printf("[telegram] 推送队列已满，跳过: %s", name)
+	}
 }
 
 func sendTelegramImage(ctx context.Context, settings telegramSettings, data []byte, name string) error {
@@ -77,6 +114,16 @@ func sendTelegramImage(ctx context.Context, settings telegramSettings, data []by
 		return postTelegram(ctx, settings, "sendDocument", "document", data, name)
 	}
 	return nil
+}
+
+type telegramError struct {
+	status     int
+	retryAfter int
+	message    string
+}
+
+func (e *telegramError) Error() string {
+	return fmt.Sprintf("%s（状态码 %d）", e.message, e.status)
 }
 
 func postTelegram(ctx context.Context, settings telegramSettings, method, field string, data []byte, name string) error {
@@ -116,6 +163,9 @@ func postTelegram(ctx context.Context, settings telegramSettings, method, field 
 	var result struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
+		Parameters  struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
 	}
 	_ = json.Unmarshal(payload, &result)
 	if response.StatusCode != http.StatusOK || !result.OK {
@@ -123,7 +173,7 @@ func postTelegram(ctx context.Context, settings telegramSettings, method, field 
 		if message == "" {
 			message = strings.TrimSpace(string(payload))
 		}
-		return fmt.Errorf("%s 返回 %d: %s", method, response.StatusCode, message)
+		return &telegramError{status: response.StatusCode, retryAfter: result.Parameters.RetryAfter, message: method + " " + message}
 	}
 	return nil
 }
