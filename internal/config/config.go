@@ -14,23 +14,23 @@ import (
 )
 
 type Config struct {
-	APIKey         string          `yaml:"api-key" json:"-"`
-	DatabaseURL    string          `yaml:"-" json:"-"`
-	BaseURL        string          `yaml:"base_url" json:"base_url"`
-	Proxy          string          `yaml:"proxy" json:"proxy"`
-	SystemPrompt   string          `yaml:"global_system_prompt" json:"global_system_prompt"`
-	DefaultModel   string          `yaml:"default_upstream_model_name" json:"default_upstream_model_name"`
-	ThinkingEffort string          `yaml:"default_thinking_effort" json:"default_thinking_effort"`
-	ImageModelName string          `yaml:"image_model_name" json:"image_model_name"`
-	Account        AccountSettings `yaml:"account" json:"account"`
-	Image          ImageSettings   `yaml:"image" json:"image"`
-	ProxyRuntime   ProxyRuntime    `yaml:"proxy_runtime" json:"proxy_runtime"`
-	Cache          CacheSettings   `yaml:"chat_completion_cache" json:"chat_completion_cache"`
+	APIKey         string                `yaml:"api-key" json:"-"`
+	DatabaseURL    string                `yaml:"-" json:"-"`
+	BaseURL        string                `yaml:"base_url" json:"base_url"`
+	Proxy          string                `yaml:"proxy" json:"proxy"`
+	SystemPrompt   string                `yaml:"global_system_prompt" json:"global_system_prompt"`
+	DefaultModel   string                `yaml:"default_upstream_model_name" json:"default_upstream_model_name"`
+	ThinkingEffort string                `yaml:"default_thinking_effort" json:"default_thinking_effort"`
+	ImageModelName string                `yaml:"image_model_name" json:"image_model_name"`
+	Account        AccountSettings       `yaml:"account" json:"account"`
+	Image          ImageSettings         `yaml:"image" json:"image"`
+	ProxyRuntime   ProxyRuntime          `yaml:"proxy_runtime" json:"proxy_runtime"`
+	Cache          CacheSettings         `yaml:"chat_completion_cache" json:"chat_completion_cache"`
 	AccountBackup  AccountBackupSettings `yaml:"account_backup" json:"account_backup"`
-	MaxUploadMB    int64           `yaml:"max_upload_mb" json:"max_upload_mb"`
-	Port           string          `yaml:"-" json:"-"`
-	Bind           string          `yaml:"-" json:"-"`
-	Version        string          `yaml:"-" json:"-"`
+	MaxUploadMB    int64                 `yaml:"max_upload_mb" json:"max_upload_mb"`
+	Port           string                `yaml:"-" json:"-"`
+	Bind           string                `yaml:"-" json:"-"`
+	Version        string                `yaml:"-" json:"-"`
 	path           string
 	raw            map[string]any
 	mu             sync.RWMutex
@@ -214,14 +214,11 @@ func (c *Config) Public() map[string]any {
 func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	image, _ := c.raw["image"].(map[string]any)
-	if image == nil {
-		image = map[string]any{}
-	}
-	account, _ := c.raw["account"].(map[string]any)
-	if account == nil {
-		account = map[string]any{}
-	}
+	// 以当前运行值重建 image / account 两棵子树。
+	// 直接复用 c.raw 里的旧值有个坑：配置文件缺失（首次部署、只读文件系统）时
+	// raw 里根本没有 image/account，于是回读时只有本次提交的键，其余字段被清零。
+	image := structMap(c.Image)
+	account := structMap(c.Account)
 	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for field, key := range imageFields {
@@ -263,7 +260,21 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	if err := os.WriteFile(c.path, data, 0600); err != nil {
 		// 只读文件系统（如免费托管）下无法回写 config.yaml；仍保留本次内存运行值。
 	}
-	var current Config
+	// 回读时以当前值为初值，只覆盖配置文件里确实出现的字段；
+	// 否则缺省键会被 yaml 解成零值，把内存里的设置冲掉。
+	current := Config{
+		BaseURL:        c.BaseURL,
+		Proxy:          c.Proxy,
+		SystemPrompt:   c.SystemPrompt,
+		DefaultModel:   c.DefaultModel,
+		ThinkingEffort: c.ThinkingEffort,
+		ImageModelName: c.ImageModelName,
+		Account:        c.Account,
+		Image:          c.Image,
+		ProxyRuntime:   c.ProxyRuntime,
+		Cache:          c.Cache,
+		MaxUploadMB:    c.MaxUploadMB,
+	}
 	if err := yaml.Unmarshal(data, &current); err != nil {
 		return nil, err
 	}
@@ -282,6 +293,15 @@ func (c *Config) publicLocked() map[string]any {
 	result := publicCopy(c.raw)
 	delete(result, "image")
 	delete(result, "account")
+	// 前端设置页的 x-model 直接绑这些键，缺一个就会拿到 undefined，
+	// 保存时 JSON.stringify(undefined) 再 JSON.parse 直接抛 "undefined" is not valid JSON。
+	result["base_url"] = c.BaseURL
+	result["proxy"] = c.Proxy
+	result["global_system_prompt"] = c.SystemPrompt
+	result["default_upstream_model_name"] = c.DefaultModel
+	result["default_thinking_effort"] = c.ThinkingEffort
+	result["max_upload_mb"] = c.MaxUploadMB
+	result["proxy_runtime"] = structMap(c.ProxyRuntime)
 	result["image_model_name"] = c.ImageModelName
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds
@@ -304,6 +324,18 @@ func (c *Config) publicLocked() map[string]any {
 	maskSecrets(result)
 	return result
 }
+
+// structMap 把结构体转成 map，用于重建 raw 子树的完整字段。
+func structMap(value any) map[string]any {
+	result := map[string]any{}
+	data, err := yaml.Marshal(value)
+	if err != nil {
+		return result
+	}
+	_ = yaml.Unmarshal(data, &result)
+	return result
+}
+
 func publicCopy(values map[string]any) map[string]any {
 	data, _ := yaml.Marshal(values)
 	result := map[string]any{}
@@ -344,4 +376,3 @@ func preserveClearance(current any, incoming any) any {
 	delete(clearance, "has_cf_clearance")
 	return next
 }
-
