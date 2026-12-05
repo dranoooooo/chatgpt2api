@@ -5,7 +5,6 @@ import "testing"
 // 设置页"环境变量"面板要能一眼分清三种状态：来自环境变量、走默认值、压根没设置。
 func TestEnvironmentSources(t *testing.T) {
 	t.Setenv("IMAGE_TMP_DIR", "")
-	t.Setenv("IMAGE_POLL_EXTEND_SECS", "")
 	t.Setenv("TELEGRAM_BOT_TOKEN", "")
 	t.Setenv("PORT", "39307")
 
@@ -20,9 +19,6 @@ func TestEnvironmentSources(t *testing.T) {
 	}
 	if entry := entries["IMAGE_POLL_TIMEOUT_SECS"]; entry.Source != "配置默认" || entry.Value != "180" {
 		t.Errorf("IMAGE_POLL_TIMEOUT_SECS = %+v, want 配置默认/180", entry)
-	}
-	if entry := entries["IMAGE_POLL_EXTEND_SECS"]; entry.Source != "配置默认" || entry.Value != "90" {
-		t.Errorf("IMAGE_POLL_EXTEND_SECS = %+v, want 配置默认/90", entry)
 	}
 	if entry := entries["IMAGE_TMP_DIR"]; entry.Source != "未设置" || entry.Value != "—" {
 		t.Errorf("IMAGE_TMP_DIR = %+v, want 未设置/—", entry)

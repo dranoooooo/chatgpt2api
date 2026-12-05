@@ -346,7 +346,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			ids, err = client.PollImages(ctx, conversationID)
 			if err != nil && strings.Contains(err.Error(), "生图超时") && ctx.Err() == nil {
 				// 上游没出图时，先看它最后一句说了什么。如果已经明确是额度/限流，
-				// 再等下去也没用，直接换号，别让这张卡在"等 120 秒 + 再等 90 秒"里白耗。
+				// 再等下去也没用，直接换号，别让这张卡白耗时间。
 				hint := clipText(client.LastAssistantText(ctx, conversationID), 160)
 				if imageLimitHint(hint) {
 					limited = true
@@ -355,11 +355,6 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 						Err:    fmt.Errorf("上游提示额度受限，等待 %d 秒后不再继续等：%s", int(time.Since(waitStarted).Seconds()), hint),
 						Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota",
 					}
-				} else if extend := time.Duration(config.EnvInt("IMAGE_POLL_EXTEND_SECS", 90)) * time.Second; extend > 0 {
-					// 没有明确的额度提示时才延长等待：首轮没等到图先别换号，换号等于把跑了一半的生成扔掉。
-					callLog.Add("首轮轮询未出图，延长等待", map[string]any{"conversation_id": conversationID, "position": index, "seconds": int(extend.Seconds())})
-					stage("等待上游出图（延长等待）")
-					ids, err = client.PollImagesFor(ctx, conversationID, extend)
 				}
 			}
 			if err == nil {

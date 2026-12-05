@@ -324,10 +324,10 @@ func (u *OpenAIBackendAPI) PollImagesFor(ctx context.Context, conversationID str
 	deadline := time.Now().Add(timeout)
 	// 单次读失败多半是网络抖动或上游偶发 5xx，立刻判失败会把已经跑到一半的生成白扔掉；
 	// 连续多次都失败才认为这次会话真的读不到。
-	tolerateFailures := config.EnvInt("IMAGE_POLL_TOLERATE_FAILURES", 5)
-	if tolerateFailures < 1 {
-		tolerateFailures = 1
-	}
+	// 轮询读失败容忍次数固定为 5：原实现一次读失败就整张作废，
+	// 网络抖一下也算失败，是"成功率忽高忽低"的重要原因。这个值只影响出错时的等待，
+	// 正常路径不多花一秒，所以不再开放成可调配的开关。
+	const tolerateFailures = 5
 	failures := 0
 	for time.Now().Before(deadline) {
 		ids, err := u.ImageIDs(ctx, conversationID)

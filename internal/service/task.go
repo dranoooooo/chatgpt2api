@@ -59,7 +59,7 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
-	staleCutoff := time.Now().UTC().Add(-time.Duration((s.config.Image.PollTimeoutSeconds+config.EnvInt("IMAGE_POLL_EXTEND_SECS", 90))*2) * time.Second)
+	staleCutoff := time.Now().UTC().Add(-time.Duration(s.config.Image.PollTimeoutSeconds*2) * time.Second)
 	_ = s.repo.FailStaleActiveTasks(ctx, staleCutoff, "生图任务长时间无更新，已中断")
 	active, err := s.repo.CountActiveTasks(ctx, identity.ID)
 	if err != nil {
@@ -117,9 +117,9 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		}
 	}()
 
-	// 整单超时按"每次尝试的预算 × 尝试次数"算：单次预算 = 轮询超时 + 90 秒延长等待。
+	// 整单超时按"单轮轮询预算 × 尝试次数"算：超时即换号，不再额外延长等待。
 	// 这样既不会把只是慢的上游判死，也不会让挂住的任务无限占着账号。
-	budget := time.Duration(max(1, s.config.Image.PollTimeoutSeconds)+max(0, config.EnvInt("IMAGE_POLL_EXTEND_SECS", 90))) * time.Second
+	budget := time.Duration(max(1, s.config.Image.PollTimeoutSeconds)) * time.Second
 	timeout := budget*time.Duration(max(0, s.config.Image.AccountRetries)+1) + 2*time.Minute
 	if timeout < 8*time.Minute {
 		timeout = 8 * time.Minute

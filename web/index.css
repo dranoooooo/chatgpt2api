@@ -1966,6 +1966,9 @@ ui-model {
   right: auto;
   bottom: calc(var(--space-1) * -1);
   left: calc(var(--space-1) * -1);
+  z-index: 3;
+  width: 22px;
+  height: 22px;
   background: var(--color-surface-strong);
   color: var(--color-text-primary);
   box-shadow: 0 0 0 1px var(--color-border);
@@ -1974,6 +1977,7 @@ ui-model {
 .composer-chip .chip-remove {
   top: calc(var(--space-1) * -1);
   right: calc(var(--space-1) * -1);
+  z-index: 4;
 }
 
 /* 已标注只加一圈描边，56px 的缩略图上不再叠字，免得和两个按钮挤在一起 */
