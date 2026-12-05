@@ -228,7 +228,10 @@ func (r *Repository) AcquireImageAccount(ctx context.Context, routes []string, p
 		claim := r.db.WithContext(ctx).Model(&Account{}).Where(
 			"id = ? AND status = ? AND quota > 0 AND image_inflight < ?",
 			candidate.ID, "正常", concurrency,
-		)
+		).
+			// 在飞张数不能超过这个账号自己还剩的额度：额度只有 1 张的账号同时接 3 张，
+			// 第一张吃掉额度后另外两张只是在等上游拒绝，白白拖到换号。
+			Where("quota > image_inflight")
 		if !webRoute {
 			claim = claim.Where("is_codex = ?", true)
 		}

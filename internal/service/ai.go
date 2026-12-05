@@ -273,6 +273,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			request.Progress(text)
 		}
 	}
+	requestStart := time.Now()
 	stage("正在确认账号额度")
 	token, err := s.accounts.ImageToken(ctx, callLog.identity.Routes, callLog.identity.Plans)
 	if err != nil {
@@ -288,7 +289,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	}
 	callLog.Update(map[string]any{"account_email": email})
 	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
-	stage("已选择账号，正在准备请求")
+	stage(fmt.Sprintf("已选择账号，正在准备请求（等待 %.0f 秒）", time.Since(requestStart).Seconds()))
 	var data []byte
 	conversationID := ""
 	if codex {
@@ -325,7 +326,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return nil
 		})
 		if err == nil {
-			stage("上游已返回，正在检查图片")
+			stage(fmt.Sprintf("上游已返回，正在检查图片（对话耗时 %.0f 秒）", time.Since(requestStart).Seconds()))
 		}
 		if err == nil && policyText.Len() > 0 {
 			// 生成图片后助手也会附带说明文字，只有会话里没有图片时才视为拒绝
@@ -340,11 +341,40 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Add("开始轮询上游图片", map[string]any{"conversation_id": conversationID, "position": index})
 			stage("等待上游出图")
 			var ids []string
+			waitStarted := time.Now()
+			limited := false
 			ids, err = client.PollImages(ctx, conversationID)
+			if err != nil && strings.Contains(err.Error(), "生图超时") && ctx.Err() == nil {
+				// 上游没出图时，先看它最后一句说了什么。如果已经明确是额度/限流，
+				// 再等下去也没用，直接换号，别让这张卡在"等 120 秒 + 再等 90 秒"里白耗。
+				hint := clipText(client.LastAssistantText(ctx, conversationID), 160)
+				if imageLimitHint(hint) {
+					limited = true
+					callLog.Add("上游提示额度受限，直接换号", map[string]any{"conversation_id": conversationID, "text": hint, "position": index})
+					err = &ImageError{
+						Err:    fmt.Errorf("上游提示额度受限，等待 %d 秒后不再继续等：%s", int(time.Since(waitStarted).Seconds()), hint),
+						Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota",
+					}
+				} else if extend := time.Duration(config.EnvInt("IMAGE_POLL_EXTEND_SECS", 90)) * time.Second; extend > 0 {
+					// 没有明确的额度提示时才延长等待：首轮没等到图先别换号，换号等于把跑了一半的生成扔掉。
+					callLog.Add("首轮轮询未出图，延长等待", map[string]any{"conversation_id": conversationID, "position": index, "seconds": int(extend.Seconds())})
+					stage("等待上游出图（延长等待）")
+					ids, err = client.PollImagesFor(ctx, conversationID, extend)
+				}
+			}
 			if err == nil {
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
 				stage("正在下载图片")
 				data, err = client.Download(ctx, conversationID, ids[0])
+			} else if !limited && strings.Contains(err.Error(), "生图超时") {
+				// 把"等了多久"和"上游最后回了什么"都写进错误，别只给一句超时。
+				err = fmt.Errorf("%w（本次共等 %d 秒）", err, int(time.Since(waitStarted).Seconds()))
+				if conversationID != "" {
+					if text := clipText(client.LastAssistantText(ctx, conversationID), 120); text != "" {
+						callLog.Add("上游未出图，最后一条回复", map[string]any{"conversation_id": conversationID, "text": text, "position": index})
+						err = fmt.Errorf("%w；上游最后一条回复：%s", err, text)
+					}
+				}
 			}
 		}
 	}
@@ -475,7 +505,8 @@ func newImageError(err error) *ImageError {
 			// 会话准备参数被拒与账号无关，换号没有意义
 			return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
 		case upstreamErr.StatusCode == http.StatusTooManyRequests:
-			return &ImageError{Err: errors.New("no available image quota"), Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota"}
+			// 429 不一定是"图片额度用光"，也可能只是这一下被限流；文案要能区分，别让人去查账号。
+			return &ImageError{Err: fmt.Errorf("上游返回 429（额度用尽或临时限流）：%s", clipText(upstreamErr.Body, 80)), Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota"}
 		case upstreamErr.StatusCode == http.StatusUnauthorized || upstreamErr.StatusCode == http.StatusForbidden:
 			return &ImageError{Err: err, Status: upstreamErr.StatusCode, Type: "invalid_request_error", Code: "upstream_auth_failed"}
 		case upstreamErr.StatusCode == http.StatusBadRequest && (strings.Contains(body, "policy") || strings.Contains(body, "safety") || strings.Contains(body, "违规")):
@@ -491,6 +522,34 @@ func newImageError(err error) *ImageError {
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
 	}
 	return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "upstream_error"}
+}
+
+// imageLimitHint 判断上游最后一句是不是在说"额度用完了/被限流了"。
+// 只匹配额度类措辞，不匹配内容拒答，避免把"这张图违规"误判成可换号重试。
+func imageLimitHint(text string) bool {
+	message := strings.ToLower(text)
+	if message == "" {
+		return false
+	}
+	for _, hint := range []string{
+		"image generation limit", "generation limit", "reached the limit", "limit for image",
+		"too many requests", "rate limit", "try again later", "quota", "额度", "限流",
+	} {
+		if strings.Contains(message, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+// clipText 按字符截断，用于把上游回复塞进错误文案又不撑爆卡片。
+func clipText(value string, limit int) string {
+	value = strings.TrimSpace(strings.Join(strings.Fields(value), " "))
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "…"
 }
 
 // imageRetryable 判断换账号重试是否有意义：内容违规和上游准备参数被拒绝都与账号无关。

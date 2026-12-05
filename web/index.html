@@ -79,6 +79,19 @@
     <form method="dialog" class="modal-backdrop"><button>关闭</button></form>
   </dialog>
 
+  <!-- 错误详情：卡片里放不下的长错误在这里完整显示，可复制 -->
+  <dialog class="modal" x-data x-effect="$store.detail.open ? $el.showModal() : $el.close()" @close="$store.detail.open = false">
+    <div class="modal-box modal-md">
+      <h3 class="modal-title" x-text="$store.detail.title"></h3>
+      <div class="error-detail" x-text="$store.detail.text"></div>
+      <div class="modal-action">
+        <button type="button" class="btn btn-sm" @click="navigator.clipboard.writeText($store.detail.text).then(() => $toast('已复制错误信息', 'success'), () => $toast('复制失败，请长按选择文字', 'error'))">复制</button>
+        <button type="button" class="btn btn-sm btn-primary" @click="$store.detail.open = false">知道了</button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>关闭</button></form>
+  </dialog>
+
   <!-- 版本更新 -->
   <dialog class="modal" x-data x-effect="$store.app.releasesOpen ? $el.showModal() : $el.close()" @close="$store.app.releasesOpen = false">
     <div class="modal-box modal-md">
@@ -112,7 +125,7 @@
     <form method="dialog" class="modal-backdrop"><button>关闭</button></form>
   </dialog>
 
-  <!-- 图片查看器：双指/滚轮缩放、放大后拖动、双击复位 -->
+  <!-- 图片查看器：双击在点击位置放大/还原、双指自由缩放、放大后拖动 -->
   <div class="lightbox" x-data="lightboxZoom" x-show="$store.lightbox.open" x-cloak
        @keydown.escape.window="$store.lightbox.open = false"
        @keydown.left.window="$store.lightbox.open && $store.lightbox.index > 0 && ($store.lightbox.index--, reset())"
@@ -128,7 +141,6 @@
       <img :src="$store.lightbox.images[$store.lightbox.index].src" alt="" draggable="false">
     </template>
     <div class="lightbox-bar row">
-      <span class="chip num" x-show="scale > 1.01" x-text="Math.round(scale * 100) + '%'"></span>
       <span class="chip num" x-show="$store.lightbox.images[$store.lightbox.index]?.meta" x-text="$store.lightbox.images[$store.lightbox.index]?.meta"></span>
       <span class="chip num" x-show="$store.lightbox.images.length > 1" x-text="($store.lightbox.index + 1) + ' / ' + $store.lightbox.images.length"></span>
       <a class="btn btn-sm btn-circle" :href="$store.lightbox.images[$store.lightbox.index]?.src" download aria-label="下载图片"><ui-icon name="download"></ui-icon></a>
@@ -344,7 +356,13 @@
                               <div class="chat-task-state">
                                 <ui-icon name="triangle-alert" class="icon-lg text-danger" x-show="part.status === 'error'"></ui-icon>
                                 <span class="text-strong" x-text="'图片 ' + part.index + '/' + part.total"></span>
-                                <span class="text-xs" :class="{ 'text-danger': part.status === 'error' }" x-text="part.status === 'error' ? part.error : taskStage(part).label"></span>
+                                <template x-if="part.status === 'error'">
+                                  <div class="chat-task-error-box">
+                                    <p class="chat-task-error" x-text="part.error"></p>
+                                    <button type="button" class="btn btn-ghost btn-xs btn-plain text-danger" @click="$store.detail.title = '第 ' + part.index + ' 张失败原因'; $store.detail.text = part.error; $store.detail.open = true">查看完整错误</button>
+                                  </div>
+                                </template>
+                                <span class="text-xs" x-show="part.status !== 'error'" x-text="taskStage(part).label"></span>
                                 <div class="chat-task-steps" x-show="part.status !== 'error'" aria-hidden="true">
                                   <template x-for="step in 5" :key="step">
                                     <i :class="{ on: step <= taskStage(part).step }"></i>
@@ -1572,6 +1590,62 @@
                     <button type="button" class="btn btn-sm" :disabled="busy || !config.proxy_runtime.enabled || config.proxy_runtime.clearance.mode === 'none'" @click="testClearance()"><span class="loading loading-spinner loading-xs" x-show="busy === 'test-clearance'"></span>测试</button>
                   </div>
                   <span class="text-xs" :class="results.clearance?.ok ? 'text-success' : 'text-danger'" x-show="results.clearance" x-text="results.clearance?.text"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 环境变量（只读） -->
+            <div x-show="tab === 'environment'">
+              <div class="setting-row setting-row-block">
+                <div class="setting-text">
+                  <div class="setting-name">这些配置来自环境变量（其次 config.yaml）</div>
+                  <p class="setting-desc">带输入框的项可以直接改，保存只提交改动的那几个、只影响本次运行；平台环境变量优先级更高，重启后会被覆盖回来。密钥类只显示是否已设置，不回显内容。</p>
+                </div>
+              </div>
+              <template x-for="(item, index) in environment" :key="item.name">
+                <div>
+                  <div class="env-group" x-show="index === 0 || environment[index - 1].group !== item.group" x-text="item.group"></div>
+                  <div class="setting-row env-row">
+                    <div class="setting-text">
+                      <div class="env-head">
+                        <span class="setting-name mono env-name" x-text="item.name"></span>
+                        <span class="badge badge-sm badge-soft" :class="item.source === '环境变量' ? 'badge-success' : (item.source === '未设置' ? 'badge-ghost' : 'badge-neutral')" x-text="item.source"></span>
+                      </div>
+                      <p class="setting-desc" x-text="item.note"></p>
+                      <template x-if="!item.key">
+                        <p class="mono env-value-text" x-text="item.value"></p>
+                      </template>
+                      <template x-if="item.key">
+                        <div class="env-editor">
+                          <template x-if="item.kind === 'toggle'">
+                            <div class="tabs tabs-box tabs-sm segmented">
+                              <template x-for="[value, label] in onOff" :key="String(value)">
+                                <button type="button" class="tab" :class="{ 'tab-active': envDraft[item.key] === value }" @click="envDraft[item.key] = value" x-text="label"></button>
+                              </template>
+                            </div>
+                          </template>
+                          <template x-if="item.kind !== 'toggle'">
+                            <label class="input input-sm env-input"><input type="number" class="mono" x-model.number="envDraft[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
+                          </template>
+                          <p class="setting-desc" x-show="item.source === '环境变量'">当前值来自环境变量，这里改了只在本次运行生效，重启后仍以环境变量为准。</p>
+                          <p class="setting-desc" x-show="item.source === '面板已改'">已用面板改过，重启后会被环境变量（<span class="mono" x-text="item.name"></span>）覆盖回来。</p>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <div class="setting-row setting-row-block" x-show="!environment.length">
+                <div class="setting-text"><p class="setting-desc">没读到环境变量清单，请确认服务端已是包含该功能的版本。</p></div>
+              </div>
+              <div class="setting-row setting-row-block">
+                <div class="setting-text">
+                  <div class="setting-name">保存面板里可改的几项</div>
+                  <p class="setting-desc">带输入框的项可以直接改，只提交改动的那几个。保存的是本次运行值，磁盘只读时不会写回 config.yaml；重启后仍然以环境变量为准。</p>
+                </div>
+                <div class="row">
+                  <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !envDirty" @click="resetEnv()">撤销</button>
+                  <button type="button" class="btn btn-sm btn-primary" :disabled="busy || !envDirty" @click="run('save-env', () => saveEnvironment())"><span class="loading loading-spinner loading-xs" x-show="busy === 'save-env'"></span>保存改动</button>
                 </div>
               </div>
             </div>

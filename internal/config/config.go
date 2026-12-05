@@ -153,6 +153,119 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// EnvEntry 设置页"环境变量"面板的一行。
+// key 非空表示这一项同时是 config 字段，可以在面板里直接改（保存只影响本次运行）；
+// key 为空表示只能通过平台环境变量设置，面板只展示。
+type EnvEntry struct {
+	Name   string `json:"name"`
+	Group  string `json:"group"`
+	Value  string `json:"value"`
+	Source string `json:"source"`
+	Note   string `json:"note"`
+	Key    string `json:"key"`
+	Kind   string `json:"kind"`
+	Unit   string `json:"unit"`
+	EnvSet bool   `json:"env_set"`
+}
+
+// Environment 汇总每个配置项当前的来源与生效值，供设置页只读或就地修改。
+// 这台机器根目录可能只读，写 config.yaml 不一定成功；因此面板保存只承诺"本次运行生效"，
+// 重启后仍以环境变量为准。密钥类只显示是否已设置，永不回显内容。
+func (c *Config) Environment() []EnvEntry {
+	lookup := func(name string) (string, bool) {
+		value := strings.TrimSpace(os.Getenv(name))
+		return value, value != ""
+	}
+	entries := make([]EnvEntry, 0, 22)
+	item := func(group, name, note, fallback, key, kind, unit string, secret bool) {
+		entry := EnvEntry{Name: name, Group: group, Note: note, Key: key, Kind: kind, Unit: unit, Source: "配置默认"}
+		value, ok := lookup(name)
+		entry.EnvSet = ok
+		switch {
+		case secret:
+			// 密钥类只回是否已设置，值本身永远不出服务端。
+			entry.Value = "—"
+			entry.Source = "未设置"
+			if ok {
+				entry.Value = "已设置（不回显）"
+				entry.Source = "环境变量"
+			}
+		case key != "":
+			// 能在面板里改的项，值一律取运行中的真实值，再标出它的来源：
+			// 和环境变量一致 = 环境变量；被面板改过 = 面板已改（重启会被环境变量覆盖）。
+			entry.Value = fallback
+			switch {
+			case ok && value == fallback:
+				entry.Source = "环境变量"
+			case ok:
+				entry.Source = "面板已改"
+			default:
+				entry.Source = "配置默认"
+			}
+		case ok:
+			entry.Value = value
+			entry.Source = "环境变量"
+		case strings.TrimSpace(fallback) == "":
+			// 既没有环境变量、也没有任何兜底值，直接标成未设置，别留空白让人以为坏了。
+			entry.Source = "未设置"
+			entry.Value = "—"
+		default:
+			entry.Value = fallback
+		}
+		entries = append(entries, entry)
+	}
+	number := func(value int) string { return strconv.Itoa(value) }
+	decimal := func(value float64) string { return strconv.FormatFloat(value, 'f', -1, 64) }
+	toggle := func(value bool) string {
+		if value {
+			return "开启"
+		}
+		return "关闭"
+	}
+
+	item("运行环境", "CHATGPT2API_AUTH_KEY", "管理员登录和 API 调用共用的密钥，必填。面板改不了，只能在平台环境变量里设置。", "", "", "", "", true)
+	item("运行环境", "PORT", "服务监听端口，容器里由平台注入，默认 3000。改这里无效，只能改平台变量。", c.Port, "", "", "", false)
+	item("运行环境", "BIND_ADDR", "监听地址。留空表示监听全部网卡；只想本机访问时填 127.0.0.1。只能改平台变量。", defaultString(c.Bind, "0.0.0.0（全部网卡）"), "", "", "", false)
+	item("运行环境", "DATABASE_URL", "数据库连接串，默认 sqlite。换 Postgres 时改这里；只能改平台变量。", c.DatabaseURL, "", "", "", false)
+
+	item("图片生成", "IMAGE_TMP_DIR", "生成图片的落盘目录；不设则用系统临时目录。容器重建会丢，长期归档靠 Telegram 或图床。只能改平台变量。", "", "", "", "", false)
+	item("图片生成", "IMAGE_RETENTION_DAYS", "本地图片保留天数，超过由清理任务删除，默认 30 天。", number(c.Image.RetentionDays), "image_retention_days", "number", "天", false)
+	item("图片生成", "IMAGE_POLL_TIMEOUT_SECS", "单轮等待上游出图的上限，默认 180 秒。免费账号单张通常 20–35 秒，出图排队时建议调到 300。", number(c.Image.PollTimeoutSeconds), "image_poll_timeout_secs", "number", "秒", false)
+	item("图片生成", "IMAGE_POLL_EXTEND_SECS", "首轮轮询超时后在同一会话再等多少秒，默认 90 秒；设 0 表示不延长、直接换号重试。只能改平台变量。", number(EnvInt("IMAGE_POLL_EXTEND_SECS", 90)), "", "", "", false)
+	item("图片生成", "IMAGE_POLL_INITIAL_WAIT_SECS", "提交后先等多久才开始轮询，默认 5 秒。上游高峰时调大到 10 秒可少发无效请求。", decimal(c.Image.PollInitialWaitSeconds), "image_poll_initial_wait_secs", "number", "秒", false)
+	item("图片生成", "IMAGE_POLL_INTERVAL_SECS", "两次轮询之间的间隔，默认 3 秒。越小越及时，但对上游请求越多。", decimal(c.Image.PollIntervalSeconds), "image_poll_interval_secs", "number", "秒", false)
+	item("图片生成", "IMAGE_POLL_TOLERATE_FAILURES", "轮询期间单次读失败能容忍几次，默认 5 次；连续失败超过才判这张失败，用来扛网络抖动。只能改平台变量。", number(EnvInt("IMAGE_POLL_TOLERATE_FAILURES", 5)), "", "", "", false)
+	item("图片生成", "IMAGE_ACCOUNT_CONCURRENCY", "单个账号同时进行的图片任务上限，默认 3。账号少、额度紧时设 1，避免同一账号被压多张。", number(c.Image.AccountConcurrency), "image_account_concurrency", "number", "个", false)
+	item("图片生成", "IMAGE_ACCOUNT_RETRIES", "失败后换号重试的次数，默认 1；设 0 表示失败即返回、不再换号。", number(c.Image.AccountRetries), "image_account_retries", "number", "次", false)
+	item("图片生成", "REMOVE_CONVERSATION_AFTER_RESULT", "出图后是否删除上游会话，默认关闭。开启可少占上游资源，但出问题时不方便回看对话。", toggle(c.Account.RemoveConversation), "remove_conversation_after_result", "toggle", "", false)
+
+	item("账号备份", "ACCOUNT_BACKUP_REPO", "存账号备份的私有仓库，格式 owner/repo；不设则不备份。只能改平台变量。", defaultString(c.AccountBackup.Repo, ""), "", "", "", false)
+	item("账号备份", "ACCOUNT_BACKUP_PATH", "备份文件在仓库里的路径，默认 accounts.json。只能改平台变量。", defaultString(c.AccountBackup.Path, "accounts.json"), "", "", "", false)
+	item("账号备份", "ACCOUNT_BACKUP_TOKEN", "写入备份仓库用的 token，需要该仓库的写权限。", "", "", "", "", true)
+
+	item("Telegram 归档", "TELEGRAM_BOT_TOKEN", "BotFather 给的机器人 token；填了才会把生成图推到 Telegram。", "", "", "", "", true)
+	item("Telegram 归档", "TELEGRAM_CHAT_ID", "接收图片的频道或群 chat id，形如 -1001234567890 或 @channelname。", "", "", "", "", true)
+	item("Telegram 归档", "TELEGRAM_SEND_AS", "推送方式：photo 按图片发（会被压缩），document 按原文件发（不压缩，更清楚）。只能改平台变量。", defaultString(c.telegramSendAs(), "photo"), "", "", "", false)
+	item("Telegram 归档", "TELEGRAM_CAPTION", "图片说明文字；留空则推送时不带说明。只能改平台变量。", defaultString(strings.TrimSpace(os.Getenv("TELEGRAM_CAPTION")), "（空）"), "", "", "", false)
+	item("Telegram 归档", "TELEGRAM_API_BASE", "Telegram API 地址，默认 https://api.telegram.org；直连不稳时换成反代地址。只能改平台变量。", defaultString(strings.TrimSpace(os.Getenv("TELEGRAM_API_BASE")), "https://api.telegram.org"), "", "", "", false)
+	return entries
+}
+
+func defaultString(value string, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
+}
+
+func (c *Config) telegramSendAs() string {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv("TELEGRAM_SEND_AS")))
+	if value == "" {
+		return "未设置（按 photo 发送）"
+	}
+	return value
+}
+
 // validateBind 只接受裸的监听地址（IP 或主机名），端口必须通过 PORT 配置。
 // 否则 net.JoinHostPort 会把 "127.0.0.1:8080" 当成主机名，启动时只报难以理解的解析错误。
 func envInt(name string, current int) int {
@@ -163,6 +276,10 @@ func envInt(name string, current int) int {
 	}
 	return current
 }
+
+// EnvInt 读取运行期可调的整型环境变量：值有效且 >=0 才生效，否则用 fallback。
+// 处理一次性任务的长耗时参数（延长等待、容错次数）走这里，避免写死在代码里。
+func EnvInt(name string, fallback int) int { return envInt(name, fallback) }
 
 func envFloat(name string, current float64) float64 {
 	if value := strings.TrimSpace(os.Getenv(name)); value != "" {

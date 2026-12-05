@@ -283,6 +283,30 @@ func (u *OpenAIBackendAPI) Conversation(ctx context.Context, id string) (map[str
 	return result, err
 }
 
+// LastAssistantText 取会话中最后一条助手文本：轮询超时时用它说明上游到底回了什么，
+// 而不是只给一句“生图超时”让人猜。
+func (u *OpenAIBackendAPI) LastAssistantText(ctx context.Context, conversationID string) string {
+	detail, err := u.Conversation(ctx, conversationID)
+	if err != nil {
+		return ""
+	}
+	text := ""
+	for _, message := range conversationMessages(detail) {
+		author, _ := message["author"].(map[string]any)
+		if fmt.Sprint(author["role"]) != "assistant" {
+			continue
+		}
+		content, _ := message["content"].(map[string]any)
+		parts, _ := content["parts"].([]any)
+		for _, rawPart := range parts {
+			if value, ok := rawPart.(string); ok && strings.TrimSpace(value) != "" {
+				text = strings.TrimSpace(value)
+			}
+		}
+	}
+	return text
+}
+
 // DeleteConversation 调用网页端删除会话接口。
 func (u *OpenAIBackendAPI) DeleteConversation(ctx context.Context, id string) error {
 	response, err := u.request(ctx, http.MethodDelete, "/backend-api/conversation/id/"+id, nil, nil)
@@ -298,13 +322,25 @@ func (u *OpenAIBackendAPI) PollImages(ctx context.Context, conversationID string
 }
 func (u *OpenAIBackendAPI) PollImagesFor(ctx context.Context, conversationID string, timeout time.Duration) ([]string, error) {
 	deadline := time.Now().Add(timeout)
+	// 单次读失败多半是网络抖动或上游偶发 5xx，立刻判失败会把已经跑到一半的生成白扔掉；
+	// 连续多次都失败才认为这次会话真的读不到。
+	tolerateFailures := config.EnvInt("IMAGE_POLL_TOLERATE_FAILURES", 5)
+	if tolerateFailures < 1 {
+		tolerateFailures = 1
+	}
+	failures := 0
 	for time.Now().Before(deadline) {
 		ids, err := u.ImageIDs(ctx, conversationID)
 		if err != nil {
-			return nil, err
-		}
-		if len(ids) > 0 {
-			return ids, nil
+			failures++
+			if failures >= tolerateFailures {
+				return nil, err
+			}
+		} else {
+			failures = 0
+			if len(ids) > 0 {
+				return ids, nil
+			}
 		}
 		select {
 		case <-ctx.Done():

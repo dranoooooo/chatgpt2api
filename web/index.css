@@ -661,6 +661,53 @@ ui-icon.icon-lg {
   }
 }
 
+/* 环境变量只读分组：左侧是变量名与说明，右侧是来源与当前生效值 */
+.env-group {
+  margin: var(--space-5) 0 var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.env-group:first-child {
+  margin-top: 0;
+}
+
+.env-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.env-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.env-name {
+  word-break: break-all;
+  font-size: var(--text-sm);
+}
+
+.env-value-text {
+  margin-top: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  word-break: break-all;
+}
+
+.env-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.env-input {
+  width: 180px;
+}
+
 .check-row {
   display: flex;
   align-items: center;
@@ -1118,6 +1165,23 @@ ui-pager {
   margin-bottom: var(--space-4);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
+}
+
+/* 错误详情：等宽、可选中复制、超长可滚动 */
+.error-detail {
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+  font-size: var(--text-md);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  overscroll-behavior: contain;
 }
 
 .modal-action {
@@ -1637,6 +1701,32 @@ ui-model {
   color: var(--color-text-muted);
   text-align: center;
   word-break: break-word;
+}
+
+/* 失败原因：卡片里只露几行、可滚动，完整内容点"查看完整错误"看 */
+.chat-task-error-box {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 0;
+}
+
+.chat-task-error {
+  width: 100%;
+  max-height: 5.6em;
+  overflow-y: auto;
+  padding: 0 2px;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  color: var(--color-danger);
+  text-align: left;
+  word-break: break-word;
+  white-space: pre-wrap;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* 生图五步进度条：点亮到当前步骤，配合上方“第 n/5 步”文案 */
@@ -2568,34 +2658,4 @@ button.nav-item {
   .field select {
     font-size: max(16px, 1em);
   }
-}
-/* 查看器工具栏的缩放按钮组 */
-.lightbox-zoom {
-  gap: var(--space-1);
-}
-
-.lightbox-zoom .btn[disabled] {
-  opacity: 0.35;
-}
-
-/* 打开查看器时的一行手势说明，几秒后淡出 */
-.lightbox-hint {
-  position: absolute;
-  bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: 90vw;
-  padding: var(--space-2) var(--space-4);
-  border-radius: var(--radius-full);
-  background: rgb(0 0 0 / 55%);
-  color: var(--color-text-inverse);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-  pointer-events: none;
-  animation: lightbox-hint-fade 4.2s ease forwards;
-}
-
-@keyframes lightbox-hint-fade {
-  0%, 72% { opacity: 1; }
-  100% { opacity: 0; }
 }

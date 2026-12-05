@@ -54,7 +54,9 @@ func (h *SystemHandler) version(c *gin.Context) {
 }
 
 func (h *SystemHandler) settings(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"config": h.config.Public()})
+	// environment 只是只读清单：每个环境变量管什么、当前生效值是多少。
+	// 根目录只读导致设置页保存不落盘，这份清单是唯一能在界面上核对配置来源的地方。
+	c.JSON(http.StatusOK, gin.H{"config": h.config.Public(), "environment": h.config.Environment()})
 }
 
 func (h *SystemHandler) updateSettings(c *gin.Context) {

@@ -59,7 +59,7 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
-	staleCutoff := time.Now().UTC().Add(-time.Duration(s.config.Image.PollTimeoutSeconds+90) * time.Second)
+	staleCutoff := time.Now().UTC().Add(-time.Duration((s.config.Image.PollTimeoutSeconds+config.EnvInt("IMAGE_POLL_EXTEND_SECS", 90))*2) * time.Second)
 	_ = s.repo.FailStaleActiveTasks(ctx, staleCutoff, "生图任务长时间无更新，已中断")
 	active, err := s.repo.CountActiveTasks(ctx, identity.ID)
 	if err != nil {
@@ -117,10 +117,15 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		}
 	}()
 
-	// 整单超时：轮询自己有超时，但上传、下载、建会话任一环节挂住，任务会一直停在"调用中"。
-	timeout := time.Duration(max(1, s.config.Image.PollTimeoutSeconds)) * 3 * time.Second
-	if timeout < 3*time.Minute {
-		timeout = 3 * time.Minute
+	// 整单超时按"每次尝试的预算 × 尝试次数"算：单次预算 = 轮询超时 + 90 秒延长等待。
+	// 这样既不会把只是慢的上游判死，也不会让挂住的任务无限占着账号。
+	budget := time.Duration(max(1, s.config.Image.PollTimeoutSeconds)+max(0, config.EnvInt("IMAGE_POLL_EXTEND_SECS", 90))) * time.Second
+	timeout := budget*time.Duration(max(0, s.config.Image.AccountRetries)+1) + 2*time.Minute
+	if timeout < 8*time.Minute {
+		timeout = 8 * time.Minute
+	}
+	if timeout > 25*time.Minute {
+		timeout = 25 * time.Minute
 	}
 	runCtx, cancel := context.WithTimeout(dbCtx, timeout)
 	defer cancel()
@@ -133,9 +138,12 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 	started := time.Now()
 	callLog := s.ai.logs.NewCallLog(identity, map[string]string{"image_generation": "/api/tasks/image-generation", "image_edit": "/api/tasks/image-edit"}[task.Type], task.Model, task.Type+" ", task.Prompt, started)
 	// 多张图是并行生成的，进度回调用锁保护共享的任务状态，避免并发写出现跳回旧文案。
-	request.Progress = func(stage string) {
+	// 同时记下最后停留的阶段：出错时能直接看出是卡在选账号、提交、等出图还是下载。
+	stage := "正在排队"
+	request.Progress = func(value string) {
 		mu.Lock()
-		task.Progress = stage
+		stage = value
+		task.Progress = value
 		task.UpdatedAt = time.Now().UTC()
 		item := task
 		mu.Unlock()
@@ -149,12 +157,19 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 	mu.Unlock()
 	if err != nil {
 		message := err.Error()
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			message = fmt.Sprintf("生成超时（超过 %d 秒），请重试：%s", int(timeout.Seconds()), message)
-		}
-		mu.Lock()
+		// 带上失败时停留的阶段和错误码，下次再有"成功率下降"能直接看出是哪一环出的问题。
 		var imageErr *ImageError
 		if errors.As(err, &imageErr) {
+			if imageErr.Code != "" {
+				message = fmt.Sprintf("%s（%s）", message, imageErr.Code)
+			}
+		}
+		message = fmt.Sprintf("在「%s」阶段失败：%s", stage, message)
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			message = fmt.Sprintf("生成超时（超过 %d 秒），停在「%s」：%s", int(timeout.Seconds()), stage, err.Error())
+		}
+		mu.Lock()
+		if imageErr != nil {
 			task.ConversationID = imageErr.ConversationID
 			task.AccountEmail = imageErr.AccountEmail
 		}

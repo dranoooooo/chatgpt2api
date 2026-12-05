@@ -162,6 +162,8 @@ func (s *AccountService) RecordTextError(ctx context.Context, token string, err 
 
 func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans []string) (string, error) {
 	attempted := map[string]bool{}
+	noQuota, checkFailed := 0, 0
+	var lastErr error
 	for attempts := 0; attempts < 20; {
 		concurrency := max(1, s.proxy.config.Image.AccountConcurrency)
 		selected, acquired, err := s.repo.AcquireImageAccount(ctx, routes, plans, concurrency, attempted)
@@ -174,7 +176,7 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 				return "", err
 			}
 			if !available {
-				return "", fmt.Errorf("当前没有可用图片额度（已尝试 %d 个账号）", len(attempted))
+				return "", imageTokenReport(len(attempted), noQuota, checkFailed, lastErr)
 			}
 			select {
 			case <-ctx.Done():
@@ -189,9 +191,39 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 		if err == nil && account.Status == "正常" && account.Quota > 0 && (account.IsCodex || slices.Contains(routes, "web")) && (len(plans) == 0 || slices.Contains(plans, account.Type)) {
 			return account.AccessToken, nil
 		}
+		// 分开记两类原因：额度确实为 0，和账号检查本身失败（上游 5xx/网络）。
+		// 混在一起只会笼统报"没有额度"，把上游故障当成账号没额度。
+		if err != nil {
+			checkFailed++
+			lastErr = err
+		} else {
+			noQuota++
+		}
 		s.repo.ReleaseImageAccountByID(ctx, selected.ID)
 	}
-	return "", fmt.Errorf("当前没有可用图片额度（已尝试 %d 个账号）", len(attempted))
+	return "", imageTokenReport(len(attempted), noQuota, checkFailed, lastErr)
+}
+
+// imageTokenReport 把"没有可用账号"的真实原因写进错误里，便于直接判断是额度问题还是上游问题。
+func imageTokenReport(tried, noQuota, checkFailed int, lastErr error) error {
+	// 全都是检查失败、没有一个额度为 0：问题在上游或网络，不能报成"没有额度"，否则会被当成账号问题。
+	if checkFailed > 0 && noQuota == 0 && lastErr != nil {
+		return fmt.Errorf("账号检查失败（已尝试 %d 个账号，最后一次：%w）", tried, lastErr)
+	}
+	if noQuota == 0 && checkFailed == 0 {
+		return fmt.Errorf("当前没有可用图片额度（已尝试 %d 个账号，均不满足线路或套餐条件）", tried)
+	}
+	parts := make([]string, 0, 2)
+	if noQuota > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个额度为 0", noQuota))
+	}
+	if checkFailed > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个检查失败", checkFailed))
+	}
+	if lastErr != nil {
+		parts = append(parts, "最后错误："+clipText(lastErr.Error(), 80))
+	}
+	return fmt.Errorf("当前没有可用图片额度（已尝试 %d 个账号：%s）", tried, strings.Join(parts, "，"))
 }
 
 // cachedRemoteInfo 给远程账号核对加 30 秒缓存（错误不缓存，避免把临时失败当成结论）。

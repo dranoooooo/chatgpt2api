@@ -2107,12 +2107,17 @@ const SETTING_TABS = [
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
+  // 只读分组：这些开关只认环境变量（其次 config.yaml），页面上只展示，不参与保存。
+  { key: "environment", label: "环境变量", fields: [] },
 ];
 
 Alpine.data("settings", () => ({
   tabs: SETTING_TABS,
   tab: "global",
   config: null,
+  environment: [],
+  envDraft: {},
+  envSaved: {},
   saved: null,
   busy: "",
   targetUrl: "https://chatgpt.com",
@@ -2141,8 +2146,10 @@ Alpine.data("settings", () => ({
 
   async load() {
     try {
-      const { config } = await api("/api/settings");
+      const { config, environment } = await api("/api/settings");
       this.config = config;
+      this.environment = Array.isArray(environment) ? environment : [];
+      this.resetEnv();
       this.saved = JSON.parse(JSON.stringify(config));
       this.results = {};
     } catch (error) {
@@ -2159,6 +2166,30 @@ Alpine.data("settings", () => ({
     } finally {
       this.busy = "";
     }
+  },
+
+  /** 环境变量面板里能就地改的项（有 key 的），草稿按 config 字段名存。 */
+  resetEnv() {
+    const draft = {};
+    this.environment.forEach((item) => {
+      if (!item.key) return;
+      draft[item.key] = item.kind === "toggle" ? item.value === "开启" : Number(item.value);
+    });
+    this.envDraft = draft;
+    this.envSaved = JSON.parse(JSON.stringify(draft));
+  },
+
+  get envDirty() {
+    return Object.keys(this.envDraft).some((key) => JSON.stringify(this.envDraft[key]) !== JSON.stringify(this.envSaved[key]));
+  },
+
+  /** 面板保存：只提交改过的项。服务端改的是运行值，环境变量仍然优先，重启后覆盖回来。 */
+  async saveEnvironment() {
+    const keys = Object.keys(this.envDraft).filter((key) => JSON.stringify(this.envDraft[key]) !== JSON.stringify(this.envSaved[key]));
+    if (!keys.length) return;
+    await api("/api/settings", { method: "POST", body: Object.fromEntries(keys.map((key) => [key, this.envDraft[key]]) ) });
+    await this.load();
+    toast("已保存，本次运行生效；重启后仍以环境变量为准");
   },
 
   isDirty(tab) {
@@ -2401,6 +2432,9 @@ Alpine.store("app", {
 
 Alpine.store("toast", { items: [] });
 
+/** 错误详情弹窗：卡片里显示不下的长错误，点"查看完整错误"在这里完整展示。 */
+Alpine.store("detail", { open: false, title: "", text: "" });
+
 Alpine.store("confirm", {
   open: false,
   title: "",
@@ -2416,7 +2450,11 @@ Alpine.store("confirm", {
 
 Alpine.store("lightbox", { open: false, images: [], index: 0, zoom: false });
 
-/** 图片查看器手势：滚轮/双指缩放、放大后拖动、双击在 1x 与 2.5x 之间切换。 */
+/**
+ * 图片查看器：双击（手机双击、桌面双击）在手指/鼠标点击的位置放大，再双击还原；
+ * 双指可自由缩放并平移；放大后单指拖动；原尺寸下左右滑动切换；点空白或关闭按钮退出。
+ * 工具栏不再放缩放按钮、也不再显示百分比数字。
+ */
 Alpine.data("lightboxZoom", () => ({
   scale: 1,
   tx: 0,
@@ -2426,48 +2464,13 @@ Alpine.data("lightboxZoom", () => ({
   drag: null,
   swipe: null,
   lastTap: 0,
+  suppressDbl: 0,
   moved: false,
 
   init() {
     this.$watch("$store.lightbox.index", () => this.reset());
-    this.$watch("$store.lightbox.open", (open) => { if (!open) this.reset(); else this.mountZoom(); });
-    this.mountZoom();
-  },
-
-  /** 工具栏补一组放大/缩小按钮：手势失灵或单手操作时也能改倍率。 */
-  mountZoom() {
-    const bar = this.$el.querySelector(".lightbox-bar");
-    if (!bar || bar.querySelector(".lightbox-zoom")) return;
-    const group = document.createElement("div");
-    group.className = "row row-xs lightbox-zoom";
-    const make = (label, tip, handler) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn btn-sm btn-circle";
-      button.setAttribute("aria-label", tip);
-      button.textContent = label;
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        handler();
-      });
-      group.append(button);
-      return button;
-    };
-    this.zoomOut = make("−", "缩小", () => this.setScale(this.scale / 1.4));
-    this.zoomIn = make("＋", "放大", () => this.setScale(this.scale * 1.4));
-    bar.insertBefore(group, bar.firstChild);
-    this.mountHint();
-    this.render();
-  },
-
-  /** 首次打开给一行手势说明，几秒后自动淡出，不挡图。 */
-  mountHint() {
-    if (this.$el.querySelector(".lightbox-hint")) return;
-    const hint = document.createElement("div");
-    hint.className = "lightbox-hint";
-    hint.textContent = "双指缩放 · 双击放大 · 左右滑动切换 · 点空白关闭";
-    this.$el.appendChild(hint);
-    setTimeout(() => hint.remove(), 4200);
+    this.$watch("$store.lightbox.open", () => this.reset());
+    this.reset();
   },
 
   frame() {
@@ -2481,13 +2484,9 @@ Alpine.data("lightboxZoom", () => ({
 
   render() {
     const image = this.frame();
-    if (image) {
-      image.style.transform = this.scale === 1 ? "" : `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
-      image.style.cursor = this.scale > 1 ? (this.drag ? "grabbing" : "grab") : "zoom-in";
-    }
-    // 图片由 x-if 动态生成，初始化时可能还没有，按钮状态不能跟着 early return 丢掉。
-    if (this.zoomIn) this.zoomIn.disabled = this.scale >= 6;
-    if (this.zoomOut) this.zoomOut.disabled = this.scale <= 1.001;
+    if (!image) return;
+    image.style.transform = this.scale === 1 ? "" : `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
+    image.style.cursor = this.scale > 1 ? (this.drag ? "grabbing" : "grab") : "pointer";
   },
 
   reset() {
@@ -2500,10 +2499,11 @@ Alpine.data("lightboxZoom", () => ({
     this.points.clear();
     this.moved = false;
     this.lastTap = 0;
+    this.suppressDbl = 0;
     this.render();
   },
 
-  /** 放大后允许平移的边界：图片超出视口的那部分的一半。 */
+  /** 放大后允许平移的边界：图片超出视口那部分的一半。 */
   clamp() {
     const image = this.frame();
     if (!image) return;
@@ -2520,11 +2520,12 @@ Alpine.data("lightboxZoom", () => ({
       this.tx = 0;
       this.ty = 0;
     } else {
-      const centerX = (cx ?? this.$el.clientWidth / 2) - this.$el.clientWidth / 2;
-      const centerY = (cy ?? this.$el.clientHeight / 2) - this.$el.clientHeight / 2;
+      // transform-origin 是图片中心，以点击点为焦点缩放：点哪里就放大哪里
+      const focusX = (cx ?? this.$el.clientWidth / 2) - this.$el.clientWidth / 2;
+      const focusY = (cy ?? this.$el.clientHeight / 2) - this.$el.clientHeight / 2;
       const ratio = this.scale / previous;
-      this.tx = centerX - (centerX - this.tx) * ratio;
-      this.ty = centerY - (centerY - this.ty) * ratio;
+      this.tx = focusX - (focusX - this.tx) * ratio;
+      this.ty = focusY - (focusY - this.ty) * ratio;
       this.clamp();
     }
     this.render();
@@ -2542,7 +2543,8 @@ Alpine.data("lightboxZoom", () => ({
   },
 
   onDown(event) {
-    if (event.target.closest("button, a, .lightbox-bar") || !this.frame()) return;
+    if (event.target.closest("button, a, .lightbox-bar")) return;
+    if (!this.frame()) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const point = this.point(event);
     this.points.set(event.pointerId, point);
@@ -2557,11 +2559,14 @@ Alpine.data("lightboxZoom", () => ({
       };
       this.drag = null;
       this.swipe = null;
+      // 双指期间不算点击，抬起后补发的单击不能再触发双击判定
+      this.moved = true;
+      this.lastTap = 0;
       return;
     }
     if (this.points.size > 2) return;
-    // 单指：放大时平移；原尺寸时只记录起点，用来判断左右滑动切换
     this.moved = false;
+    // 单指：放大时平移；原尺寸时只记录起点，用来判断左右滑动切换
     this.drag = this.scale > 1 ? { x: point.x, y: point.y, tx: this.tx, ty: this.ty } : null;
     this.swipe = this.scale <= 1 ? { x: point.x, y: point.y, moved: false } : null;
     this.render();
@@ -2602,6 +2607,7 @@ Alpine.data("lightboxZoom", () => ({
       const dy = point.y - this.swipe.y;
       if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
         this.swipe.moved = true;
+        this.moved = true;
         event.preventDefault();
       }
     }
@@ -2613,38 +2619,32 @@ Alpine.data("lightboxZoom", () => ({
     this.points.delete(event.pointerId);
     if (this.points.size < 2) this.pinch = null;
     const swipe = this.swipe;
+    const moved = this.moved;
     this.drag = null;
     this.swipe = null;
+    this.moved = false;
 
-    // 原尺寸下横向滑动 → 上一张 / 下一张，符合手机看图的直觉
+    // 原尺寸下横向滑动 → 上一张 / 下一张
     if (swipe && swipe.moved && this.scale <= 1) {
       const dx = point.x - swipe.x;
       const dy = point.y - swipe.y;
       if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
         this.slide(dx < 0 ? 1 : -1);
-        this.moved = false;
         return;
       }
     }
 
-    // 触屏单击：放大状态下复位；原尺寸下不做任何事（关闭只点空白或按钮，避免误关）
-    // 只有真的拖动过才算手势；放大状态下的"点一下"要能复位，不能被当成拖拽起点丢掉
-    if (!this.moved && event.pointerType === "touch") {
-      const now = Date.now();
-      if (now - this.lastTap < 300) {
-        this.lastTap = 0;
-        this.toggle(point.x, point.y);
-      } else {
-        this.lastTap = now;
-        setTimeout(() => {
-          if (this.lastTap !== now) return;
-          this.lastTap = 0;
-          if (this.scale > 1.01) this.reset();
-        }, 320);
-      }
+    // 单击不做事：放大后点一下不会复位，关闭只认空白/关闭按钮，避免误触
+    if (moved || event.pointerType !== "touch") return;
+    const now = Date.now();
+    if (this.lastTap && now - this.lastTap < 320) {
+      this.lastTap = 0;
+      // 触屏双击已经处理过，浏览器随后补发的 dblclick 不能再切一次，否则会"放大又缩回"
+      this.suppressDbl = now + 800;
+      this.toggle(point.x, point.y);
+      return;
     }
-    this.moved = false;
-    this.render();
+    this.lastTap = now;
   },
 
   /** 切换到上一张/下一张，越界不动。 */
@@ -2658,6 +2658,7 @@ Alpine.data("lightboxZoom", () => ({
 
   onDouble(event) {
     if (event.target.closest("button, a, .lightbox-bar")) return;
+    if (Date.now() < this.suppressDbl) return;
     const point = this.point(event);
     this.toggle(point.x, point.y);
   },
@@ -2671,6 +2672,7 @@ Alpine.magic("duration", () => fmtDuration);
 Alpine.magic("md", () => markdown);
 Alpine.magic("copy", (el) => (text) => copyText(text, el));
 Alpine.magic("go", () => navigate);
+Alpine.magic("toast", () => toast);
 
 /** 切换页面：校验登录与角色后加载页面模板和脚本，渲染进主内容区。 */
 function navigate(target, replace = false) {
