@@ -422,13 +422,14 @@
                   <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden @change="addImages($event.target.files); $event.target.value = ''">
                 </label>
                 <template x-for="image in images" :key="image.id">
-                <div class="composer-chip">
+                <div class="composer-chip" :class="{ 'composer-chip-marked': image.marked }">
                   <img :src="image.url" :alt="image.name">
-                  <button type="button" :aria-label="'移除 ' + image.name" @click="images = images.filter((item) => item.id !== image.id); saveDraft()"><ui-icon name="x" class="icon-sm"></ui-icon></button>
+                  <button type="button" class="chip-pen" :aria-label="'在图上标注 ' + image.name" @click="openMarkup(image.id)"><ui-icon name="pencil" class="icon-sm"></ui-icon></button>
+                  <button type="button" class="chip-remove" :aria-label="'移除 ' + image.name" @click="images = images.filter((item) => item.id !== image.id); saveDraft()"><ui-icon name="x" class="icon-sm"></ui-icon></button>
                 </div>
                 </template>
               </div>
-              <span class="text-xs text-muted">参考素材 <span class="num" x-text="images.length"></span> 个</span>
+              <span class="text-xs text-muted" x-text="images.length ? '参考素材 ' + images.length + ' 个 · 点图左下角的笔可在图上圈画' : '参考素材 0 个'"></span>
             </div>
 
             <template x-if="type === 'transcription'">
@@ -527,6 +528,47 @@
           </div>
         </div>
       </section>
+
+      <!-- 图上标注：画笔/橡皮直接烧进参考图，再交给模型按标注位置改 -->
+      <div class="markup-mask" x-show="markupOpen" x-cloak @click.self="closeMarkup()">
+        <div class="markup-panel" role="dialog" aria-label="在图上标注">
+          <div class="row row-between markup-head">
+            <span>在图上标注</span>
+            <button type="button" class="btn btn-ghost btn-xs btn-square" aria-label="关闭" @click="closeMarkup()"><ui-icon name="x" class="icon-sm"></ui-icon></button>
+          </div>
+          <div class="markup-stage" :style="'width:' + markupStageWidth + 'px;height:' + markupStageHeight + 'px'">
+            <img :src="markupSrc" alt="" draggable="false">
+            <canvas x-ref="markupCanvas" class="markup-canvas"
+              @pointerdown="markupDown($event)" @pointermove="markupMove($event)"
+              @pointerup="markupUp($event)" @pointercancel="markupUp($event)" @pointerleave="markupUp($event)"></canvas>
+          </div>
+          <div class="markup-tools">
+            <div class="row row-xs">
+              <template x-for="[value, label] in [['pen','画笔'],['erase','橡皮']]" :key="value">
+                <button type="button" class="tab" :class="{ 'tab-active': markupTool === value }" @click="markupTool = value" x-text="label"></button>
+              </template>
+            </div>
+            <div class="row row-xs">
+              <template x-for="color in ['#ff2d55','#0a84ff','#ffd60a','#ffffff','#111111']" :key="color">
+                <button type="button" class="markup-color" :class="{ active: markupColor === color }" :style="'background:' + color" :aria-label="'颜色 ' + color" @click="markupColor = color; markupTool = 'pen'"></button>
+              </template>
+            </div>
+            <div class="row row-xs">
+              <template x-for="[value, label] in [[3,'细'],[6,'中'],[12,'粗']]" :key="value">
+                <button type="button" class="tab" :class="{ 'tab-active': markupWidth === value }" @click="markupWidth = value" x-text="label"></button>
+              </template>
+            </div>
+          </div>
+          <div class="markup-foot">
+            <p class="setting-desc">圈出要改的地方，标注会和原图一起发给模型；圈得越具体越容易被照着改。</p>
+            <div class="row">
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="markupEmpty" @click="undoMarkup()">撤销</button>
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="markupEmpty" @click="clearMarkup()">清空</button>
+              <button type="button" class="btn btn-sm btn-primary" @click="saveMarkup()" x-text="markupEmpty ? '原图直接用' : '用这张标注图'"></button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </template>
 
@@ -1421,8 +1463,8 @@
             <!-- 全局设置 -->
             <div x-show="tab === 'global'">
               <div class="setting-row">
-                <div class="setting-text"><div class="setting-name">生图模型名称</div><p class="setting-desc">对外提供的生图模型名称，留空使用 gpt-image-2.6。</p></div>
-                <input class="input input-sm mono" x-model="config.image_model_name" placeholder="gpt-image-2.6">
+                <div class="setting-text"><div class="setting-name">生图模型名称</div><p class="setting-desc">对外的生图别名：客户端要用这个名字调用才会走生图。网页线路实际出图由上游账号决定，这里只影响调用名，留空使用 gpt-image-2.6。可点右侧选官方支持的名字，也能自己填。</p></div>
+                <input class="input input-sm mono" list="image-model-alias" x-model="config.image_model_name" placeholder="gpt-image-2.6">
               </div>
               <div class="setting-row">
                 <div class="setting-text"><div class="setting-name">默认上游模型</div><p class="setting-desc">网页对话、网页生图和语音请求上游时使用的模型，auto 由上游自动选择。</p></div>
@@ -1437,8 +1479,8 @@
                 <input class="input input-sm mono" x-model="config.image_codex_model" placeholder="gpt-6-luna">
               </div>
               <div class="setting-row">
-                <div class="setting-text"><div class="setting-name">Codex 画图模型</div><p class="setting-desc">Codex 线路实际生成图片的画图工具所用模型。</p></div>
-                <input class="input input-sm mono" x-model="config.image_codex_image_model" placeholder="gpt-image-2.6">
+                <div class="setting-text"><div class="setting-name">Codex 画图模型</div><p class="setting-desc">这个值会直接传给上游 image_generation 工具，选错会报模型不可用。下面只列官方支持的画图模型；2.6 在官方是 sunburst（精细编辑）和 flare（快速出图）两个分支，<span class="mono">gpt-image-2.6</span> 是项目自己的别名。</p></div>
+                <input class="input input-sm mono" list="image-model-real" x-model="config.image_codex_image_model" placeholder="gpt-image-2.6-flare">
               </div>
               <div class="setting-row setting-row-block">
                 <div class="setting-text"><div class="setting-name">全局附加指令</div><p class="setting-desc">每次请求都会作为系统指令附加在对话最前面。</p></div>
@@ -1594,62 +1636,92 @@
               </div>
             </div>
 
-            <!-- 环境变量（只读） -->
+            <!-- 环境变量：上半部分可改（代码默认值），下半部分只读（平台环境变量） -->
             <div x-show="tab === 'environment'">
               <div class="setting-row setting-row-block">
                 <div class="setting-text">
-                  <div class="setting-name">这些配置来自环境变量（其次 config.yaml）</div>
-                  <p class="setting-desc">带输入框的项可以直接改，保存只提交改动的那几个、只影响本次运行；平台环境变量优先级更高，重启后会被覆盖回来。密钥类只显示是否已设置，不回显内容。</p>
+                  <div class="setting-name">按来源分成两组：上面能改，下面只能改平台变量</div>
+                  <p class="setting-desc">带输入框的项可以直接改，保存只提交改动的那几个、只影响本次运行；平台环境变量优先级更高，重启后会被覆盖回来。磁盘只读时不会写回 config.yaml。密钥类只显示是否已设置，不回显内容。</p>
                 </div>
               </div>
-              <template x-for="(item, index) in environment" :key="item.name">
+
+              <h3 class="env-section">可在本页修改<span class="env-section-hint">当前值即代码默认或本次运行值</span></h3>
+              <template x-for="item in envEditable" :key="item.name">
+                <div class="setting-row">
+                  <div class="setting-text">
+                    <div class="env-head">
+                      <span class="setting-name mono env-name" x-text="item.name"></span>
+                      <span class="badge badge-sm badge-soft" :class="item.source === '环境变量' ? 'badge-success' : (item.source === '面板已改' ? 'badge-warning' : 'badge-neutral')" x-text="item.source"></span>
+                    </div>
+                    <p class="setting-desc" x-text="item.note"></p>
+                    <p class="setting-desc" x-show="item.source === '环境变量'">当前值来自环境变量，这里改了只在本次运行生效，重启后仍以环境变量为准。</p>
+                    <p class="setting-desc" x-show="item.source === '面板已改'">已用面板改过，重启后会被环境变量（<span class="mono" x-text="item.name"></span>）覆盖回来。</p>
+                  </div>
+                  <div class="env-control">
+                    <template x-if="item.kind === 'toggle'">
+                      <div class="tabs tabs-box tabs-sm segmented">
+                        <template x-for="[value, label] in onOff" :key="String(value)">
+                          <button type="button" class="tab" :class="{ 'tab-active': envDraft[item.key] === value }" @click="envDraft[item.key] = value" x-text="label"></button>
+                        </template>
+                      </div>
+                    </template>
+                    <template x-if="item.kind !== 'toggle'">
+                      <label class="input input-sm env-input"><input type="number" class="mono" x-model.number="envDraft[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
+                    </template>
+                  </div>
+                </div>
+              </template>
+
+              <div class="setting-row">
+                <div class="setting-text">
+                  <div class="setting-name">保存上面改动的项</div>
+                  <p class="setting-desc">只提交改动的那几个，保存的是本次运行值；重启后仍然以环境变量为准。</p>
+                </div>
+                <div class="row env-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !envDirty" @click="resetEnv()">撤销</button>
+                  <button type="button" class="btn btn-sm btn-primary" :disabled="busy || !envDirty" @click="run('save-env', () => saveEnvironment())"><span class="loading loading-spinner loading-xs" x-show="busy === 'save-env'"></span>保存改动</button>
+                </div>
+              </div>
+
+              <h3 class="env-section">只读<span class="env-section-hint">只能改平台环境变量，面板只管显示</span></h3>
+              <template x-for="(item, index) in envReadonly" :key="item.name">
                 <div>
-                  <div class="env-group" x-show="index === 0 || environment[index - 1].group !== item.group" x-text="item.group"></div>
-                  <div class="setting-row env-row">
+                  <div class="env-group" x-show="index === 0 || envReadonly[index - 1].group !== item.group" x-text="item.group"></div>
+                  <div class="setting-row">
                     <div class="setting-text">
                       <div class="env-head">
                         <span class="setting-name mono env-name" x-text="item.name"></span>
                         <span class="badge badge-sm badge-soft" :class="item.source === '环境变量' ? 'badge-success' : (item.source === '未设置' ? 'badge-ghost' : 'badge-neutral')" x-text="item.source"></span>
                       </div>
                       <p class="setting-desc" x-text="item.note"></p>
-                      <template x-if="!item.key">
-                        <p class="mono env-value-text" x-text="item.value"></p>
-                      </template>
-                      <template x-if="item.key">
-                        <div class="env-editor">
-                          <template x-if="item.kind === 'toggle'">
-                            <div class="tabs tabs-box tabs-sm segmented">
-                              <template x-for="[value, label] in onOff" :key="String(value)">
-                                <button type="button" class="tab" :class="{ 'tab-active': envDraft[item.key] === value }" @click="envDraft[item.key] = value" x-text="label"></button>
-                              </template>
-                            </div>
-                          </template>
-                          <template x-if="item.kind !== 'toggle'">
-                            <label class="input input-sm env-input"><input type="number" class="mono" x-model.number="envDraft[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
-                          </template>
-                          <p class="setting-desc" x-show="item.source === '环境变量'">当前值来自环境变量，这里改了只在本次运行生效，重启后仍以环境变量为准。</p>
-                          <p class="setting-desc" x-show="item.source === '面板已改'">已用面板改过，重启后会被环境变量（<span class="mono" x-text="item.name"></span>）覆盖回来。</p>
-                        </div>
-                      </template>
                     </div>
+                    <div class="env-value"><span class="mono" x-text="item.value"></span></div>
                   </div>
                 </div>
               </template>
+
               <div class="setting-row setting-row-block" x-show="!environment.length">
                 <div class="setting-text"><p class="setting-desc">没读到环境变量清单，请确认服务端已是包含该功能的版本。</p></div>
               </div>
-              <div class="setting-row setting-row-block">
-                <div class="setting-text">
-                  <div class="setting-name">保存面板里可改的几项</div>
-                  <p class="setting-desc">带输入框的项可以直接改，只提交改动的那几个。保存的是本次运行值，磁盘只读时不会写回 config.yaml；重启后仍然以环境变量为准。</p>
-                </div>
-                <div class="row">
-                  <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !envDirty" @click="resetEnv()">撤销</button>
-                  <button type="button" class="btn btn-sm btn-primary" :disabled="busy || !envDirty" @click="run('save-env', () => saveEnvironment())"><span class="loading loading-spinner loading-xs" x-show="busy === 'save-env'"></span>保存改动</button>
-                </div>
-              </div>
             </div>
           </section>
+
+          <datalist id="image-model-alias">
+            <option value="gpt-image-2.6"></option>
+            <option value="gpt-image-2.6-sunburst"></option>
+            <option value="gpt-image-2.6-flare"></option>
+            <option value="gpt-image-2.5-sunburst"></option>
+            <option value="gpt-image-2.5-flare"></option>
+            <option value="gpt-image-2"></option>
+          </datalist>
+
+          <datalist id="image-model-real">
+            <option value="gpt-image-2.6-sunburst"></option>
+            <option value="gpt-image-2.6-flare"></option>
+            <option value="gpt-image-2.5-sunburst"></option>
+            <option value="gpt-image-2.5-flare"></option>
+            <option value="gpt-image-2"></option>
+          </datalist>
         </div>
       </template>
     </div>

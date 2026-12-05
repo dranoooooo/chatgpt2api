@@ -770,6 +770,17 @@ Alpine.data("chat", () => {
     showScroll: false,
     streamEl: null,
     now: Date.now(),
+    markupOpen: false,
+    markupSrc: "",
+    markupId: null,
+    markupTool: "pen",
+    markupColor: "#ff2d55",
+    markupWidth: 6,
+    markupStrokes: [],
+    markupStageWidth: 0,
+    markupStageHeight: 0,
+    markupDrawing: false,
+    markupEmpty: true,
 
     init() {
       elapsedTimer = setInterval(() => { this.now = Date.now(); }, 1000);
@@ -842,7 +853,7 @@ Alpine.data("chat", () => {
     },
 
     get placeholder() {
-      return { chat: this.webSearch ? "搜索网络并提问" : "输入问题", image: this.images.length ? "描述如何修改参考图" : "描述想要生成的画面", speech: "输入要合成的文本" }[this.type];
+      return { chat: this.webSearch ? "搜索网络并提问" : "输入问题", image: this.images.length ? "描述怎么改；先在图上标注会更准" : "描述想要生成的画面", speech: "输入要合成的文本" }[this.type];
     },
 
     get settingsLabel() {
@@ -977,6 +988,147 @@ Alpine.data("chat", () => {
         this.saveDraft();
       } catch (error) {
         this.error = error.message;
+      }
+    },
+
+    /* ---------- 图上标注：把圈画烧进参考图，再随参考图一起提交 ---------- */
+    openMarkup(id) {
+      const image = this.images.find((item) => item.id === id);
+      if (!image) return;
+      this.markupId = id;
+      this.markupSrc = image.url;
+      this.markupStrokes = [];
+      this.markupEmpty = true;
+      this.markupTool = "pen";
+      this.markupColor = "#ff2d55";
+      this.markupWidth = 6;
+      this.markupOpen = true;
+      this.$nextTick(() => this.loadMarkup());
+    },
+
+    loadMarkup() {
+      const canvas = this.$refs.markupCanvas;
+      if (!canvas) return;
+      const image = new Image();
+      image.onload = () => {
+        // 上限 1600：手机内存吃得消，也够模型看清标注位置。
+        const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        // 舞台按可用空间等比缩放，画面和画布同尺寸，避免出现黑边导致标注错位。
+        const panel = canvas.closest(".markup-panel");
+        const availWidth = Math.max(240, Math.min(688, (panel?.clientWidth || window.innerWidth) - 32));
+        const availHeight = Math.max(200, Math.min(window.innerHeight * 0.6, 640));
+        const fit = Math.min(availWidth / canvas.width, availHeight / canvas.height);
+        this.markupStageWidth = Math.round(canvas.width * fit);
+        this.markupStageHeight = Math.round(canvas.height * fit);
+        this.redrawMarkup();
+      };
+      image.onerror = () => { this.error = "参考图读取失败，无法标注"; };
+      image.src = this.markupSrc;
+    },
+
+    markupPoint(event) {
+      const canvas = this.$refs.markupCanvas;
+      const rect = canvas.getBoundingClientRect();
+      return [(event.clientX - rect.left) * canvas.width / rect.width, (event.clientY - rect.top) * canvas.height / rect.height];
+    },
+
+    markupDown(event) {
+      if (!this.markupOpen || event.button > 0) return;
+      event.preventDefault();
+      this.$refs.markupCanvas.setPointerCapture?.(event.pointerId);
+      const [x, y] = this.markupPoint(event);
+      this.markupStrokes.push({ tool: this.markupTool, color: this.markupColor, width: this.markupWidth, points: [[x, y]] });
+      this.markupDrawing = true;
+      this.redrawMarkup();
+    },
+
+    markupMove(event) {
+      if (!this.markupDrawing) return;
+      event.preventDefault();
+      const [x, y] = this.markupPoint(event);
+      this.markupStrokes[this.markupStrokes.length - 1].points.push([x, y]);
+      this.redrawMarkup();
+    },
+
+    markupUp(event) {
+      if (!this.markupDrawing) return;
+      try { this.$refs.markupCanvas.releasePointerCapture?.(event.pointerId); } catch {}
+      this.markupDrawing = false;
+    },
+
+    redrawMarkup() {
+      const canvas = this.$refs.markupCanvas;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // 线宽按画布分辨率换算：面板上选 6px，导出到 1600 宽的图上也不会变细成一条线。
+      const scale = Math.max(1, canvas.width / 800);
+      for (const stroke of this.markupStrokes) {
+        ctx.save();
+        ctx.globalCompositeOperation = stroke.tool === "erase" ? "destination-out" : "source-over";
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.strokeStyle = stroke.color;
+        ctx.fillStyle = stroke.color;
+        ctx.lineWidth = stroke.width * scale;
+        const points = stroke.points;
+        if (points.length === 1) {
+          ctx.beginPath();
+          ctx.arc(points[0][0], points[0][1], ctx.lineWidth / 2, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(points[0][0], points[0][1]);
+          for (let index = 1; index < points.length; index++) ctx.lineTo(points[index][0], points[index][1]);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      this.markupEmpty = !this.markupStrokes.length;
+    },
+
+    undoMarkup() {
+      this.markupStrokes.pop();
+      this.redrawMarkup();
+    },
+
+    clearMarkup() {
+      this.markupStrokes = [];
+      this.redrawMarkup();
+    },
+
+    closeMarkup() {
+      this.markupOpen = false;
+      this.markupDrawing = false;
+      this.markupStrokes = [];
+    },
+
+    async saveMarkup() {
+      const image = this.images.find((item) => item.id === this.markupId);
+      const canvas = this.$refs.markupCanvas;
+      if (!image || !canvas) return;
+      try {
+        if (this.markupEmpty) { this.closeMarkup(); return; }
+        const merged = document.createElement("canvas");
+        merged.width = canvas.width;
+        merged.height = canvas.height;
+        const ctx = merged.getContext("2d");
+        const base = new Image();
+        base.src = this.markupSrc;
+        await new Promise((resolve, reject) => { base.onload = resolve; base.onerror = reject; });
+        ctx.drawImage(base, 0, 0, merged.width, merged.height);
+        ctx.drawImage(canvas, 0, 0);
+        const url = merged.toDataURL("image/jpeg", 0.9);
+        image.url = url;
+        image.preview = await downscale(url, 768);
+        image.file = null;
+        image.marked = true;
+        this.saveDraft();
+        this.closeMarkup();
+      } catch (error) {
+        this.error = "标注保存失败：" + error.message;
       }
     },
 
@@ -2177,6 +2329,14 @@ Alpine.data("settings", () => ({
     });
     this.envDraft = draft;
     this.envSaved = JSON.parse(JSON.stringify(draft));
+  },
+
+  get envEditable() {
+    return this.environment.filter((item) => item.key);
+  },
+
+  get envReadonly() {
+    return this.environment.filter((item) => !item.key);
   },
 
   get envDirty() {
