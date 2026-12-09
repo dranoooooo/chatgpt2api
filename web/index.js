@@ -7,6 +7,8 @@ const SESSION_KEY = "chatgpt2api_session";
 // 页面切换会重建整个组件（当前会话、正在生成的卡片都会丢），记住最后打开的会话，
 // 回到创作台时自动接着打开并恢复轮询。
 const LAST_CHAT_KEY = "chatgpt2api_last_chat";
+// 整轮重生成进行中的轮次，避免连点重复提交
+const retryingTurns = new Set();
 
 /**
  * 移动端禁止整页缩放。iOS Safari 会忽略 viewport 里的 maximum-scale / user-scalable，
@@ -1500,18 +1502,76 @@ Alpine.data("chat", () => {
       }
     },
 
+    /** 整轮重生成：这一轮不管几张，全部按原提示词/参考图/设置重新提交一遍，旧图保留。 */
+    async retryTurn(messageIndex, message) {
+      const id = this.activeId;
+      const turn = message?.image_turn;
+      const oldParts = turn ? this.parts(message, "image_task") : [];
+      if (!turn || !oldParts.length) return;
+      const key = `${id}:${messageIndex}`;
+      if (retryingTurns.has(key)) return;
+      retryingTurns.add(key);
+      const count = Math.max(1, oldParts.length || turn.settings.count || 1);
+      const placeholders = Array.from({ length: count }, (_, index) => ({
+        type: "image_task", task_id: `pending-${uid()}`, index: index + 1, total: count, ratio: turn.settings.ratio, status: "queued", progress: "重新生成中", error: "", url: null,
+      }));
+      // 不覆盖旧图：在同一轮下面追加一组新卡片，生成完旧图还在。
+      const assistant = { role: "assistant", content: placeholders, image_turn: turn };
+      const at = this.loaded[id].messages.push(assistant) - 1;
+      toast("重新生成", "success");
+      this.scrollToBottom("auto");
+      let submitError = null;
+      try {
+        const refs = turn.references.map((ref) => ({ ...ref }));
+        const created = [];
+        let first = null;
+        try {
+          first = await this.submitImage(turn.prompt, turn.model, turn.settings, refs);
+          created.push(first);
+        } catch (error) {
+          submitError = error;
+        }
+        if (first) {
+          const rest = await Promise.allSettled(Array.from({ length: count - 1 }, () => this.submitImage(turn.prompt, turn.model, turn.settings, refs, first.history_id || first.id, first.turn_id || first.id)));
+          for (const result of rest) {
+            if (result.status === "fulfilled") created.push(result.value);
+            else submitError = submitError || result.reason;
+          }
+        }
+        if (!created.length) throw submitError || new Error("提交失败");
+        const ids = created.map((task) => String(task.id));
+        assistant.content = Array.from({ length: count }, (_, index) => created[index]
+          ? imagePart(created[index], index + 1, count, turn.settings.ratio)
+          : { ...placeholders[index], status: "error", error: submitError?.message || "提交失败" });
+        this.loaded[id].messages[at] = assistant;
+        await this.save(id, { messages: this.loaded[id].messages, extra: { image_settings: turn.settings, image_task_ids: ids } });
+        this.poll(id);
+      } catch (error) {
+        this.error = error.message;
+        assistant.content = placeholders.map((part) => ({ ...part, status: "error", error: error.message, confirmed: true }));
+        this.loaded[id].messages[at] = assistant;
+        await this.save(id, { messages: this.loaded[id].messages }).catch(() => {});
+      } finally {
+        retryingTurns.delete(key);
+      }
+    },
+
     async retryTask(messageIndex, failed, turn) {
       if (retrying.has(failed.task_id)) return;
       retrying.add(failed.task_id);
       const id = this.activeId;
-      this.loading = true;
       this.error = "";
       const replace = (taskId, part) => this.save(id, { messages: this.loaded[id].messages.map((message, index) => index === messageIndex ? { ...message, content: message.content.map((item) => item.task_id === taskId ? part : item) } : message) });
+      // 先把这张卡改成“排队中”：后端慢的时候，点下去也要立刻有反应。
+      const placeholder = { ...failed, task_id: `pending-${uid()}`, status: "queued", progress: "重新提交中", error: "", confirmed: false, url: null };
+      this.loaded[id].messages[messageIndex].content = this.loaded[id].messages[messageIndex].content.map((item) => item.task_id === failed.task_id ? placeholder : item);
+      toast("重新生成", "success");
       try {
         const previous = isRealTaskId(failed.task_id) ? (await api(`/api/tasks?ids=${failed.task_id}`)).items[0] : undefined;
-        const refs = await Promise.all(turn.references.map((ref) => fromUrl(ref.url, ref.name)));
+        // 参考图只用 url 提交，不需要重新下载成 base64，这一步省掉能快好几秒。
+        const refs = turn.references.map((ref) => ({ ...ref }));
         let part = imagePart(await this.submitImage(turn.prompt, turn.model, turn.settings, refs, previous?.history_id || previous?.id, previous?.turn_id || previous?.id), failed.index, failed.total, failed.ratio);
-        await replace(failed.task_id, part);
+        await replace(placeholder.task_id, part);
         while (running(part)) {
           await sleep(2000);
           const next = imagePart((await api(`/api/tasks?ids=${part.task_id}`)).items[0], failed.index, failed.total, failed.ratio);
@@ -1521,6 +1581,7 @@ Alpine.data("chat", () => {
         this.loadQuota();
       } catch (error) {
         this.error = error.message;
+        await replace(placeholder.task_id, { ...placeholder, status: "error", error: error.message, confirmed: true }).catch(() => {});
       } finally {
         retrying.delete(failed.task_id);
         this.loading = retrying.size > 0;

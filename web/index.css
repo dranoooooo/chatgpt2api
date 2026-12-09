@@ -1752,6 +1752,7 @@ ui-model {
   height: 20px;
 }
 
+
 /* 失败原因：卡片里只露几行、可滚动，完整内容点"查看完整错误"看 */
 .chat-task-error-box {
   width: 100%;
@@ -2097,7 +2098,21 @@ ui-model {
 /* “联网搜索”和模型/思考强度必须待在同一行，不允许被挤到下一行 */
 .composer-chat-row {
   flex-wrap: nowrap;
+  align-items: center;
   min-width: 0;
+}
+
+/* 联网搜索是普通按钮，默认比旁边的下拉矮一截，看起来就“没排在一排”；
+   这里统一成 32px 高并垂直居中。 */
+.composer-chat-row .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 32px;
+}
+
+.composer-websearch-label {
+  white-space: nowrap;
 }
 
 .composer-chat-row ui-select {
@@ -2388,17 +2403,32 @@ ui-model {
     height: 20px;
   }
 
-  /* 手机上“联网搜索”只留图标，否则整行放不下会掉到第二行 */
-  .composer-websearch-label {
-    display: none;
-  }
-
   .composer-chat-row {
     gap: 2px;
   }
 
   .chat-task-state.has-error {
-    padding: 8px 6px;
+    /* 手机上让失败内容铺满整张卡片，按钮才能沉到最底部 */
+    position: absolute;
+    inset: 0;
+    padding: 6px 5px;
+  }
+
+  /* 手机上卡片只有 100 多像素宽，字号再收到 10px 才不至于几行就挤满 */
+  .chat-task-error {
+    max-height: none;
+    font-size: 10px;
+    line-height: 1.28;
+  }
+
+  .chat-task-error-box {
+    flex: 1 1 auto;
+    gap: 2px;
+  }
+
+  /* 手机卡片窄：错误文字吃满剩余高度，“查看完整错误”沉到底部，别跟文字抢位置 */
+  .chat-task-state.has-error .chat-task-error-box .btn {
+    margin-top: auto;
   }
 
   /* 手机端：模式按钮单独一行；模型、比例、额度与发送按钮留在下一行，底边对齐 */
