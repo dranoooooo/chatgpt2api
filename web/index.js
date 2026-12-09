@@ -4,6 +4,9 @@ import { EventSourceParserStream } from "/vendor/eventsource-stream.esm.js";
 
 /* ---------- 请求与登录态 ---------- */
 const SESSION_KEY = "chatgpt2api_session";
+// 页面切换会重建整个组件（当前会话、正在生成的卡片都会丢），记住最后打开的会话，
+// 回到创作台时自动接着打开并恢复轮询。
+const LAST_CHAT_KEY = "chatgpt2api_last_chat";
 
 /**
  * 移动端禁止整页缩放。iOS Safari 会忽略 viewport 里的 maximum-scale / user-scalable，
@@ -848,6 +851,9 @@ Alpine.data("chat", () => {
         if (this.type === "image") this.model = this.imageModels[0] || "auto";
       }).catch((error) => this.error = error.message);
       api("/api/conversations").then((result) => this.list = result).catch((error) => this.error = error.message);
+      // 回到创作台时接着打开上次的会话，正在生成的任务由 select 里的 poll 续上。
+      const lastChat = localStorage.getItem(LAST_CHAT_KEY);
+      if (lastChat) this.select(Number(lastChat) || lastChat);
       this.loadQuota();
     },
 
@@ -939,6 +945,7 @@ Alpine.data("chat", () => {
         const record = await api(`/api/conversations/${id}`);
         if (!pageRuntime.isLatest("chat:select", seq)) return;
         this.loaded[id] = record;
+        localStorage.setItem(LAST_CHAT_KEY, String(id));
         this.markPendingFailed(record);
         const recordMode = creationModes.find((item) => item.types.includes(record.type))?.value;
         if (recordMode) this.setMode(recordMode);
@@ -946,6 +953,8 @@ Alpine.data("chat", () => {
       } catch (error) {
         if (!pageRuntime.isLatest("chat:select", seq)) return;
         this.activeId = null;
+        // 记录已被删除或读取失败时别记住它，否则每次进创作台都会白报一次错
+        if (localStorage.getItem(LAST_CHAT_KEY) === String(id)) localStorage.removeItem(LAST_CHAT_KEY);
         this.error = error.message;
       }
     },
@@ -960,6 +969,7 @@ Alpine.data("chat", () => {
 
     newRecord() {
       this.activeId = null;
+      localStorage.removeItem(LAST_CHAT_KEY);
       this.error = "";
       this.sideOpen = false;
     },
@@ -970,7 +980,10 @@ Alpine.data("chat", () => {
       try {
         await api(`/api/conversations/${item.id}`, { method: "DELETE" });
         this.list = this.list.filter((entry) => entry.id !== item.id);
-        if (this.activeId === item.id) this.activeId = null;
+        if (this.activeId === item.id) {
+          this.activeId = null;
+          localStorage.removeItem(LAST_CHAT_KEY);
+        }
       } catch (error) {
         toast(error.message);
       } finally {
@@ -1425,14 +1438,12 @@ Alpine.data("chat", () => {
           // 因为前端可能只是保存/请求失败被误标，后端其实已经出图。
           const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && !(part.status === "error" && part.confirmed) && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
-          await sleep(uiConfig.taskPollSecs * 1000);
-          if (this.gone || this.activeId !== id) break;
-          if (!pageRuntime.visible) continue;
           let found;
           try {
             found = new Map((await api(`/api/tasks?ids=${ids.join(",")}`)).items.map((task) => [String(task.id), task]));
           } catch (pollError) {
             // 轮询请求被网络/超时打断时不中断整轮，下一轮继续重试；后端任务仍在继续。
+            await sleep(uiConfig.taskPollSecs * 1000);
             continue;
           }
           let changed = false;
@@ -1446,13 +1457,15 @@ Alpine.data("chat", () => {
               return next;
             }) };
           });
-          if (!changed) continue;
-          // 先更新界面（内存），再决定要不要落库：3 秒一轮，5 秒一写，收尾必写。
-          this.loaded[id].messages = messages;
-          dirty = true;
-          const settled = [...found.values()].some((task) => !running({ status: task.status }));
-          if (settled || Date.now() - flushedAt >= uiConfig.taskSaveSecs * 1000) await flush();
-          if (!this.showScroll) this.scrollToBottom("auto");
+          if (changed) {
+            // 先更新界面（内存），再决定要不要落库：5 秒一写，任务收尾必写。
+            this.loaded[id].messages = messages;
+            dirty = true;
+            const settled = [...found.values()].some((task) => !running({ status: task.status }));
+            if (settled || Date.now() - flushedAt >= uiConfig.taskSaveSecs * 1000) await flush();
+            if (!this.showScroll) this.scrollToBottom("auto");
+          }
+          await sleep(uiConfig.taskPollSecs * 1000);
         }
         if (dirty) await flush();
         this.loadQuota();
@@ -1507,12 +1520,18 @@ Alpine.data("chat", () => {
 
     async addToEdit(url, name, turn) {
       try {
-        if (this.mode === "voice" || turn) this.setMode("image");
+        if (this.images.some((image) => image.url === url)) {
+          toast("这张图已经在参考素材里了", "success");
+          return;
+        }
+        this.setMode("image");
         this.images.push(await fromUrl(url, name));
         if (turn) {
           this.model = turn.model;
           this.settings = { ...turn.settings };
         }
+        this.saveDraft();
+        toast("已放进参考图，写一句要改哪里就能重画", "success");
       } catch (error) {
         this.error = error.message;
       }
