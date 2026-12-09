@@ -1325,13 +1325,13 @@ Alpine.data("chat", () => {
     },
 
     async runImageTurn(prompt, model, settings, refs) {
-      const turn = { prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })) };
+      const turn = { token: uid(), prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })) };
       const extra = { image_settings: turn.settings };
       this.imageActive++;
       this.submitting++;
       this.loading = true;
       this.error = "";
-      let id, base, parts = [];
+      let id, base, userMsg;
       let placeholderParts = [];
       const assistant = (content) => ({ role: "assistant", content, image_turn: turn });
       try {
@@ -1339,7 +1339,6 @@ Alpine.data("chat", () => {
           type: "image_task", task_id: `pending-${uid()}`, index: i + 1, total: settings.count, ratio: settings.ratio, status: "queued", progress: "", error: "", url: null,
         }));
         const referenceContent = userContent(prompt, refs);
-        let userMsg;
         if (this.active) {
           // 已有记录：先在本地追加提示词和占位框，再后台保存，避免点击后长时间空白。
           id = this.activeId;
@@ -1356,12 +1355,37 @@ Alpine.data("chat", () => {
           this.scrollToBottom();
           await this.save(id, { messages: localMessages, extra });
         }
+        // 占位卡片已经显示出来，提交动作转到后台：按钮立刻停止转圈，
+        // 用户可以马上再点一次发送，不用等整条提交链路跑完。
+        this.submitting--;
+        this.loading = this.submitting > 0;
+        void this.createImageTasks({ id, turn, prompt, model, settings, refs, placeholderParts, extra });
+      } catch (error) {
+        this.submitting--;
+        this.loading = this.submitting > 0;
+        this.error = error.message;
+        if (id) {
+          const fallbackParts = placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
+          const fallbackMessages = [...(base || []), ...(userMsg ? [userMsg] : []), assistant(fallbackParts)];
+          await this.save(id, { messages: fallbackMessages });
+        }
+      } finally {
+        this.imageActive--;
+        this.loading = this.submitting > 0;
+      }
+    },
 
-        // 发送后保留输入框里的提示词和参考图，便于继续追问/二次生成。
+    /**
+     * 后台把这一轮的多张任务提交给后端，并把占位卡片换成真实任务编号。
+     * 与按钮转圈解耦：提交慢只影响卡片状态，不影响用户继续发下一批。
+     */
+    async createImageTasks({ id, turn, prompt, model, settings, refs, placeholderParts, extra }) {
+      let parts = [];
+      let submitError = null;
+      try {
         // 多张提交用 allSettled 收口：部分成功时只把失败的那几张标错，
         // 否则一张 429 会把已经在跑、已经扣额度的任务一起标成失败，用户重试就多出一批图。
         const created = [];
-        let submitError = null;
         let first = null;
         try {
           first = await this.submitImage(prompt, model, settings, refs);
@@ -1381,29 +1405,28 @@ Alpine.data("chat", () => {
         parts = Array.from({ length: settings.count }, (_, index) => created[index]
           ? imagePart(created[index], index + 1, settings.count, settings.ratio)
           : { ...placeholderParts[index], status: "error", error: submitError?.message || "提交失败" });
-        // 任务已提交后就停止按钮转圈；后续出图状态由卡片和后台轮询展示。
-        this.submitting--;
-        this.loading = false;
-        const finalMessages = userMsg ? [...base, userMsg, assistant(parts)] : [...base, assistant(parts)];
-        this.loaded[id].messages = finalMessages;
-        await this.save(id, { messages: finalMessages, extra: { ...extra, image_task_ids: ids } });
+        // 只替换这一轮的助手消息：用户可能在提交期间又发了一轮，整段覆盖会把新的一轮冲掉。
+        const messages = this.loaded[id].messages;
+        const at = messages.findIndex((message) => message.image_turn?.token === turn.token);
+        if (at >= 0) messages[at] = { ...messages[at], content: parts };
+        else messages.push({ role: "assistant", content: parts, image_turn: turn });
+        await this.save(id, { messages, extra: { ...extra, image_task_ids: ids } });
         this.scrollToBottom("auto");
         // 轮询放后台执行，不阻塞本轮提交流程，避免全局状态一直卡在等待中。
         this.poll(id);
       } catch (error) {
-        this.submitting--;
-        this.loading = false;
         this.error = error.message;
-        // 任务已提交后端后，前端轮询/保存请求失败不应把仍在生成中的卡片误标为失败；
+        // 任务已提交后端后，前端保存请求失败不应把仍在生成中的卡片误标为失败；
         // 保留卡片状态，回到会话时由 poll 从后端重新同步真实状态。
-        if (id) {
-          const fallbackParts = parts.length ? parts : placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
-          const fallbackMessages = userMsg ? [...base, userMsg, assistant(fallbackParts)] : [...base, assistant(fallbackParts)];
-          await this.save(id, { messages: fallbackMessages });
+        const fallbackParts = parts.length ? parts : placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
+        const messages = this.loaded[id]?.messages || [];
+        const at = messages.findIndex((message) => message.image_turn?.token === turn.token);
+        if (at >= 0) messages[at] = { ...messages[at], content: fallbackParts };
+        try {
+          await this.save(id, { messages });
+        } catch (saveError) {
+          // 保存失败也不影响后端任务继续跑。
         }
-      } finally {
-        this.imageActive--;
-        this.loading = this.submitting > 0;
       }
     },
 
