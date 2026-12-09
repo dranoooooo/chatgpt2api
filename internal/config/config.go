@@ -171,12 +171,24 @@ type EnvEntry struct {
 // Environment 汇总每个配置项当前的来源与生效值，供设置页只读或就地修改。
 // 这台机器根目录可能只读，写 config.yaml 不一定成功；因此面板保存只承诺"本次运行生效"，
 // 重启后仍以环境变量为准。密钥类只显示是否已设置，永不回显内容。
+// Runtime 暴露给前端的运行参数。节奏、节流与超时都在这里读环境变量，
+// 前端不再写死具体秒数：改平台变量重启即可生效，代码里只保留兜底默认值。
+func (c *Config) Runtime() map[string]any {
+	return map[string]any{
+		"task_poll_secs":          EnvInt("UI_TASK_POLL_SECS", 3),
+		"task_save_secs":          EnvInt("UI_TASK_SAVE_SECS", 5),
+		"http_timeout_secs":       EnvInt("UI_HTTP_TIMEOUT_SECS", 30),
+		"http_long_timeout_secs":  EnvInt("UI_HTTP_LONG_TIMEOUT_SECS", 120),
+		"task_query_timeout_secs": EnvInt("UI_TASK_QUERY_TIMEOUT_SECS", 15),
+	}
+}
+
 func (c *Config) Environment() []EnvEntry {
 	lookup := func(name string) (string, bool) {
 		value := strings.TrimSpace(os.Getenv(name))
 		return value, value != ""
 	}
-	entries := make([]EnvEntry, 0, 22)
+	entries := make([]EnvEntry, 0, 27)
 	item := func(group, name, note, fallback, key, kind, unit string, secret bool) {
 		entry := EnvEntry{Name: name, Group: group, Note: note, Key: key, Kind: kind, Unit: unit, Source: "配置默认"}
 		value, ok := lookup(name)
@@ -235,6 +247,11 @@ func (c *Config) Environment() []EnvEntry {
 	item("图片生成", "IMAGE_POLL_INTERVAL_SECS", "两次轮询之间的间隔，默认 3 秒。越小越及时，但对上游请求越多。", decimal(c.Image.PollIntervalSeconds), "image_poll_interval_secs", "number", "秒", false)
 	item("图片生成", "IMAGE_ACCOUNT_CONCURRENCY", "单个账号同时进行的图片任务上限，默认 3。账号少、额度紧时设 1，避免同一账号被压多张。", number(c.Image.AccountConcurrency), "image_account_concurrency", "number", "个", false)
 	item("图片生成", "IMAGE_ACCOUNT_RETRIES", "失败后换号重试的次数，默认 1；设 0 表示失败即返回、不再换号。", number(c.Image.AccountRetries), "image_account_retries", "number", "次", false)
+	item("界面与请求", "UI_TASK_POLL_SECS", "生图任务轮询间隔，默认 3 秒。调小更跟手但请求更多；调大更省流量。只能改平台变量。", number(EnvInt("UI_TASK_POLL_SECS", 3)), "", "", "", false)
+	item("界面与请求", "UI_TASK_SAVE_SECS", "生图进度落库节流，默认 5 秒一次；任务收尾和离开会话时仍会立即落库。只能改平台变量。", number(EnvInt("UI_TASK_SAVE_SECS", 5)), "", "", "", false)
+	item("界面与请求", "UI_TASK_QUERY_TIMEOUT_SECS", "查询任务状态的请求超时，默认 15 秒。只能改平台变量。", number(EnvInt("UI_TASK_QUERY_TIMEOUT_SECS", 15)), "", "", "", false)
+	item("界面与请求", "UI_HTTP_TIMEOUT_SECS", "普通查询与保存的请求超时，默认 30 秒。只能改平台变量。", number(EnvInt("UI_HTTP_TIMEOUT_SECS", 30)), "", "", "", false)
+	item("界面与请求", "UI_HTTP_LONG_TIMEOUT_SECS", "生图提交、上传等长请求的超时，默认 120 秒。只能改平台变量。", number(EnvInt("UI_HTTP_LONG_TIMEOUT_SECS", 120)), "", "", "", false)
 	item("图片生成", "REMOVE_CONVERSATION_AFTER_RESULT", "出图后是否删除上游会话，默认关闭。开启可少占上游资源，但出问题时不方便回看对话。", toggle(c.Account.RemoveConversation), "remove_conversation_after_result", "toggle", "", false)
 
 	item("账号备份", "ACCOUNT_BACKUP_REPO", "存账号备份的私有仓库，格式 owner/repo；不设则不备份。只能改平台变量。", defaultString(c.AccountBackup.Repo, ""), "", "", "", false)

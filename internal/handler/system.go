@@ -21,11 +21,15 @@ func NewSystemHandler(config *config.Config, proxy *service.ProxyService) *Syste
 func (h *SystemHandler) RegisterVersion(router *gin.Engine) { router.GET("/version", h.version) }
 
 func (h *SystemHandler) RegisterRoutes(router *gin.RouterGroup) {
+	router.GET("/runtime", h.runtime)
 	router.GET("/settings", h.settings)
 	router.POST("/settings", h.updateSettings)
 	router.POST("/proxy/test", h.testProxy)
 	router.POST("/proxy/clearance/test", h.testClearance)
 }
+
+// runtime 给前端下发轮询间隔、落库节流与请求超时，避免这些节奏写死在前端代码里。
+func (h *SystemHandler) runtime(c *gin.Context) { c.JSON(http.StatusOK, h.config.Runtime()) }
 
 func (h *SystemHandler) testProxy(c *gin.Context) {
 	var body ProxyTestRequest

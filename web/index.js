@@ -47,22 +47,31 @@ function errorText(value) {
   return typeof value.message === "string" ? value.message : errorText(value.error);
 }
 
-async function send(path, { method = "GET", body, headers = {}, key = session.get()?.key, signal } = {}) {
+/* ---------- 前端运行参数 ---------- */
+// 默认值只是兜底；登录后从 /api/runtime 读环境和面板配置，避免把节奏写死在代码里。
+const uiConfig = { taskPollSecs: 3, taskSaveSecs: 5, httpTimeoutSecs: 30, httpLongTimeoutSecs: 120, taskQueryTimeoutSecs: 15 };
+
+async function send(path, { method = "GET", body, headers = {}, key = session.get()?.key, signal, timeout } = {}) {
   const json = body !== undefined && !(body instanceof FormData);
   const httpMethod = method.toUpperCase();
   // 查询与对话保存是可安全重试的请求；生图/上传类 POST 不自动重试，避免重复提交。
   const retryable = httpMethod === "GET" || httpMethod === "PATCH";
   const retryStatuses = [502, 503, 504, 520];
+  // 超时按接口分档：轮询要短、普通查询其次、生图提交留足窗口。没有超时的请求一挂住，页面状态就永远停在"加载中"。
+  const timeoutMs = timeout ?? (path.startsWith("/api/tasks") ? uiConfig.taskQueryTimeoutSecs * 1000 : retryable ? uiConfig.httpTimeoutSecs * 1000 : uiConfig.httpLongTimeoutSecs * 1000);
   let lastResponse = null;
   let lastError = null;
   for (let attempt = 0; attempt < (retryable ? 3 : 1); attempt++) {
+    const controller = signal ? null : new AbortController();
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : 0;
     try {
       const response = await fetch(path, {
         method,
-        signal,
+        signal: signal || controller.signal,
         headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(json ? { "Content-Type": "application/json" } : {}), ...headers },
         body: json ? JSON.stringify(body) : body,
       });
+      clearTimeout(timer);
       if (response.status === 401 && path !== "/auth/login") {
         session.clear();
         location.replace("/login");
@@ -79,8 +88,9 @@ async function send(path, { method = "GET", body, headers = {}, key = session.ge
       }
       return response;
     } catch (error) {
-      lastError = error;
-      if (!retryable || attempt === 2 || signal?.aborted) throw error;
+      clearTimeout(timer);
+      lastError = controller?.signal.aborted ? new Error("请求超时，请稍后重试") : error;
+      if (!retryable || attempt === 2 || signal?.aborted) throw lastError;
       await sleep(400 * (attempt + 1));
     }
   }
@@ -108,6 +118,17 @@ api.stream = async (path, body, onEvent) => {
     onEvent(event);
   }
 };
+
+/** 把 /api/runtime 的秒数映射到 uiConfig；任一值非法就保留兜底默认。 */
+const runtimeFields = { task_poll_secs: "taskPollSecs", task_save_secs: "taskSaveSecs", http_timeout_secs: "httpTimeoutSecs", http_long_timeout_secs: "httpLongTimeoutSecs", task_query_timeout_secs: "taskQueryTimeoutSecs" };
+const loadRuntime = () => api("/api/runtime").then((result) => {
+  Object.entries(runtimeFields).forEach(([remote, local]) => {
+    const seconds = Number(result?.[remote]);
+    if (Number.isFinite(seconds) && seconds > 0) uiConfig[local] = seconds;
+  });
+}).catch(() => {});
+// 登录页没有会话，别在这里触发 401 跳转；登录后每次进页面都会拉一次。
+if (session.get()?.key) loadRuntime();
 
 /* ---------- 通用函数与组件 ---------- */
 /* ---------- 格式化 ---------- */
@@ -540,6 +561,41 @@ customElements.define("ui-date", class extends HTMLElement {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/* ---------- 页面可见性与请求序号 ---------- */
+/** 标签页不可见时停掉轮询与自动刷新，回来再补，手机端省电省流量。 */
+const pageRuntime = {
+  visible: !document.hidden,
+  seqs: new Map(),
+  next(key) {
+    const seq = (this.seqs.get(key) || 0) + 1;
+    this.seqs.set(key, seq);
+    return seq;
+  },
+  isLatest(key, seq) {
+    return this.seqs.get(key) === seq;
+  },
+};
+document.addEventListener("visibilitychange", () => { pageRuntime.visible = !document.hidden; });
+
+/** 等到页面重新可见；最多等 maxWait，让调用方有机会检查自己是否已经注销。 */
+function waitVisible(maxWait = 1000) {
+  if (pageRuntime.visible) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer = 0;
+    const done = () => {
+      if (!pageRuntime.visible) return;
+      document.removeEventListener("visibilitychange", done);
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(() => {
+      document.removeEventListener("visibilitychange", done);
+      resolve();
+    }, maxWait);
+    document.addEventListener("visibilitychange", done);
+  });
+}
+
 /* ---------- 页面：login ---------- */
 Alpine.data("login", () => ({
   key: "",
@@ -595,7 +651,7 @@ Alpine.data("overview", () => {
 
     poll(kind, interval) {
       const tick = async () => {
-        if (!document.hidden) await this.load(kind);
+        if (pageRuntime.visible) await this.load(kind);
         timers[kind] = setTimeout(tick, interval);
       };
       tick();
@@ -874,16 +930,21 @@ Alpine.data("chat", () => {
     },
 
     async select(id) {
+      // 快速连点会话时，只有最后一次请求的响应能落到页面上，先回来的旧数据直接丢弃。
+      const seq = pageRuntime.next("chat:select");
       this.activeId = id;
       this.error = "";
       this.sideOpen = false;
       try {
-        this.loaded[id] = await api(`/api/conversations/${id}`);
-        this.markPendingFailed(this.loaded[id]);
-        const recordMode = creationModes.find((item) => item.types.includes(this.loaded[id].type))?.value;
+        const record = await api(`/api/conversations/${id}`);
+        if (!pageRuntime.isLatest("chat:select", seq)) return;
+        this.loaded[id] = record;
+        this.markPendingFailed(record);
+        const recordMode = creationModes.find((item) => item.types.includes(record.type))?.value;
         if (recordMode) this.setMode(recordMode);
         this.poll(id);
       } catch (error) {
+        if (!pageRuntime.isLatest("chat:select", seq)) return;
         this.activeId = null;
         this.error = error.message;
       }
@@ -1333,19 +1394,40 @@ Alpine.data("chat", () => {
       }
     },
 
-    /** 轮询会话里未结束的生图任务直到全部结束；离开页面时停止，回到会话后由 select 接着轮询。 */
+    /**
+     * 轮询会话里未结束的生图任务直到全部结束。
+     * 三条约束：页面不可见时不发请求；间隔 3 秒；进度先改内存，最多每 5 秒落一次库，
+     * 任务收尾或离开会话时立即落库，避免每跳一次进度就整条会话重写。
+     */
     async poll(id) {
       if (this.polling.has(id)) return;
       this.polling.add(id);
+      let dirty = false;
+      let flushedAt = Date.now();
+      // 落库只发当前内存里的最新快照：延迟落库期间用户可能又点了重试，不能拿旧数组盖回去。
+      const flush = async () => {
+        dirty = false;
+        flushedAt = Date.now();
+        try {
+          await api(`/api/conversations/${id}`, { method: "PATCH", body: { messages: this.loaded[id].messages } });
+        } catch (saveError) {
+          // 对话记录同步失败不影响下一轮对账，内存里的状态仍然正确。
+        }
+      };
       try {
         while (!this.gone) {
           if (this.activeId !== id) break;
+          if (!pageRuntime.visible) {
+            await waitVisible(1000);
+            continue;
+          }
           // 只有 success 才不再对账：真实 task_id 的 error 卡也要继续查，
           // 因为前端可能只是保存/请求失败被误标，后端其实已经出图。
           const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && !(part.status === "error" && part.confirmed) && isRealTaskId(part.task_id)).map((part) => part.task_id);
           if (!ids.length) break;
-          await sleep(1000);
+          await sleep(uiConfig.taskPollSecs * 1000);
           if (this.gone || this.activeId !== id) break;
+          if (!pageRuntime.visible) continue;
           let found;
           try {
             found = new Map((await api(`/api/tasks?ids=${ids.join(",")}`)).items.map((task) => [String(task.id), task]));
@@ -1364,15 +1446,15 @@ Alpine.data("chat", () => {
               return next;
             }) };
           });
-          if (changed) {
-            try {
-              await this.save(id, { messages });
-            } catch (saveError) {
-              // 对话记录同步失败不影响下一轮对账。
-            }
-            if (!this.showScroll) this.scrollToBottom("auto");
-          }
+          if (!changed) continue;
+          // 先更新界面（内存），再决定要不要落库：3 秒一轮，5 秒一写，收尾必写。
+          this.loaded[id].messages = messages;
+          dirty = true;
+          const settled = [...found.values()].some((task) => !running({ status: task.status }));
+          if (settled || Date.now() - flushedAt >= uiConfig.taskSaveSecs * 1000) await flush();
+          if (!this.showScroll) this.scrollToBottom("auto");
         }
+        if (dirty) await flush();
         this.loadQuota();
       } catch (error) {
         // 离开会话后后台轮询报错不打断当前页面。
@@ -2194,7 +2276,7 @@ Alpine.data("logs", () => {
 
     schedule() {
       clearInterval(timer);
-      if (this.auto) timer = setInterval(() => document.hidden || this.load(), this.interval * 1000);
+      if (this.auto) timer = setInterval(() => { if (pageRuntime.visible) this.load(); }, this.interval * 1000);
     },
 
     async load() {
