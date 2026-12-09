@@ -63,7 +63,9 @@ async function send(path, { method = "GET", body, headers = {}, key = session.ge
   const retryable = httpMethod === "GET" || httpMethod === "PATCH";
   const retryStatuses = [502, 503, 504, 520];
   // 超时按接口分档：轮询要短、普通查询其次、生图提交留足窗口。没有超时的请求一挂住，页面状态就永远停在"加载中"。
-  const timeoutMs = timeout ?? (path.startsWith("/api/tasks") ? uiConfig.taskQueryTimeoutSecs * 1000 : retryable ? uiConfig.httpTimeoutSecs * 1000 : uiConfig.httpLongTimeoutSecs * 1000);
+  // 只有“查询任务状态”的 GET 用 15 秒短超时；提交生图（POST /api/tasks/...）必须用长超时，
+  // 否则 Hostless 慢的时候提交还没返回就被判成“请求超时”，卡片直接报错。
+  const timeoutMs = timeout ?? (httpMethod === "GET" && path.startsWith("/api/tasks") ? uiConfig.taskQueryTimeoutSecs * 1000 : retryable ? uiConfig.httpTimeoutSecs * 1000 : uiConfig.httpLongTimeoutSecs * 1000);
   let lastResponse = null;
   let lastError = null;
   for (let attempt = 0; attempt < (retryable ? 3 : 1); attempt++) {
