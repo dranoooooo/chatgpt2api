@@ -1105,6 +1105,19 @@ ui-pager {
   padding: 0;
 }
 
+/* 方图标按钮统一居中：避免 inline 基线让图标上下差 1~3px */
+.btn-square {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-square > ui-icon,
+.btn-square > svg {
+  display: block;
+  flex: none;
+}
+
 .btn-ghost {
   color: var(--color-text-secondary);
 }
@@ -1518,6 +1531,31 @@ ui-model {
   font-size: var(--text-xs);
 }
 
+/* "记录 N"行右侧两个图标按钮：统一盒模型，保证图标在同一水平线上 */
+.chat-side-head .row {
+  align-items: center;
+  gap: 2px;
+}
+
+.chat-side-head .row > .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  line-height: 1;
+}
+
+.chat-side-head .row > .btn > ui-icon,
+.chat-side-head .row > .btn > svg {
+  display: block;
+  flex: none;
+}
+
 .chat-list {
   display: flex;
   flex-direction: column;
@@ -1774,6 +1812,9 @@ ui-model {
 
 .chat-task-loading .chat-aurora {
   display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
 }
 
 .chat-aurora-video {
@@ -1790,12 +1831,12 @@ ui-model {
 
 /* 浅色主题把同一段素材提亮成粉彩雾光，避免深色卡在白页上太突兀 */
 :root:not([data-theme="dark"]) .chat-aurora-video {
-  filter: brightness(1.72) saturate(1.26) contrast(0.96);
+  filter: brightness(1.55) saturate(1.12) contrast(0.95);
 }
 
 /* 深色主题提一点亮度，让米白/粉的高光透出来，暗部仍然保留 */
 :root[data-theme="dark"] .chat-aurora-video {
-  filter: saturate(1.38) brightness(1.56) contrast(1.04);
+  filter: saturate(1.08) brightness(1.14) contrast(0.98);
 }
 
 /* 浅色下再盖一层白纱，让文字更稳；深色下这层是透明的 */
@@ -1820,20 +1861,31 @@ ui-model {
     radial-gradient(95% 62% at 50% 100%, transparent 46%, var(--aurora-vignette) 100%);
 }
 
-/* 文字压在一层柔和的底上，颜色再浓也看得清 */
+/* 文字压在视频上：用投影保证可读，不再盖白纱（那会把视频整片压暗） */
 .chat-task-loading .chat-task-state {
   position: relative;
   z-index: 3;
   isolation: isolate;
+  color: #fff;
 }
 
-.chat-task-loading .chat-task-state::before {
-  content: "";
-  position: absolute;
-  inset: -12%;
-  z-index: -1;
-  background: radial-gradient(closest-side, var(--aurora-veil), transparent 78%);
-  pointer-events: none;
+:root:not([data-theme="dark"]) .chat-task-loading .chat-task-state {
+  color: #16161c;
+}
+
+.chat-task-loading .chat-task-state .text-strong,
+.chat-task-loading .chat-task-state span {
+  color: inherit;
+}
+
+.chat-task-loading .chat-task-state > :not(.chat-aurora) {
+  position: relative;
+  z-index: 2;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.85), 0 0 12px rgb(0 0 0 / 0.55);
+}
+
+:root:not([data-theme="dark"]) .chat-task-loading .chat-task-state > :not(.chat-aurora) {
+  text-shadow: 0 1px 8px rgb(255 255 255 / 0.95), 0 0 16px rgb(255 255 255 / 0.8);
 }
 
 /* 系统里关了动态效果就不动，只保留静态柔光 */
@@ -1961,6 +2013,18 @@ ui-model {
   flex: none;
   width: 28px;
   min-width: 28px;
+}
+
+/* 图标本身按块级排版，消掉 inline 基线带来的 1px 上下错位 */
+.chat-task-actions > .btn svg {
+  display: block;
+  flex: none;
+}
+
+.chat-task-actions > .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .chat-task-foot {
