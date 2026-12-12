@@ -141,6 +141,55 @@
   --border: 1px;
   --depth: 0;
   --noise: 0;
+
+  /* 生图加载态用的柔光色：浅色下是淡彩，深色下换成低亮度霓虹 */
+  --aurora-a: rgb(122 138 255 / 0.5);
+  --aurora-b: rgb(255 150 200 / 0.44);
+  --aurora-c: rgb(118 212 255 / 0.42);
+  --aurora-veil: rgb(255 255 255 / 0.3);
+}
+
+/* 深色模式：只覆写语义色，组件全部沿用 Token，不单独写一套样式 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-surface: #17171b;
+  --color-surface-muted: #101014;
+  --color-surface-chip: #232329;
+  --color-surface-hover: #232329;
+  --color-surface-inverse: #f2f2f4;
+  --color-border: #2c2c33;
+  --color-border-strong: #3a3a43;
+  --color-text: #f2f2f4;
+  --color-text-secondary: #cfcfd6;
+  --color-text-muted: #9c9ca6;
+  --color-text-subtle: #71717c;
+  --color-text-inverse: #17171b;
+  --color-success-soft: #10281a;
+  --color-warning-soft: #2a1f08;
+  --color-danger-soft: #2a1214;
+  --color-info-soft: #101f33;
+  --color-overlay: rgb(0 0 0 / 62%);
+  --color-scrim: rgb(0 0 0 / 82%);
+  --chart-grid: #26262c;
+  --chart-3: #4a4a55;
+  /* 深色下主按钮反过来用浅色，黑底黑键的问题顺手解决 */
+  --color-primary: #e9e9ef;
+  --color-primary-content: #17171b;
+  --color-neutral: #2a2a31;
+  --color-neutral-content: #f2f2f4;
+  --color-danger: #f87171;
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --shadow-popover: 0 12px 32px -12px rgb(0 0 0 / 62%), 0 0 0 1px var(--color-border);
+  --shadow-dialog: 0 24px 64px -24px rgb(0 0 0 / 72%);
+  --aurora-a: rgb(112 132 255 / 0.5);
+  --aurora-b: rgb(232 118 192 / 0.36);
+  --aurora-c: rgb(86 190 255 / 0.34);
+  --aurora-veil: rgb(255 255 255 / 0.08);
+}
+
+:root[data-theme="dark"] ::selection {
+  background: #3a3a44;
 }
 
 /* 连续圆角（超椭圆）：浏览器支持时启用，同时放大半径保持与普通圆角相同的视觉尺寸 */
@@ -1555,6 +1604,19 @@ ui-model {
   display: none;
 }
 
+/* 创作台右上角的深浅色切换，手机和桌面都能随手点到 */
+.chat-theme {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 12;
+  color: var(--color-text-muted);
+}
+
+.chat-theme:hover {
+  color: var(--color-text);
+}
+
 .chat-stream {
   flex: 1;
   min-height: 0;
@@ -1696,21 +1758,25 @@ ui-model {
   pointer-events: none;
 }
 
-/* 生图中的光效：底色柔光呼吸 + 缓慢环绕的彩色光带 + 一层薄掠光，接近即梦 / Google Flow 的质感 */
+/*
+ * 生图加载态：三团大范围柔光在很慢地漂移 + 整体缓慢明暗呼吸。
+ * 不画光带、不转圈，靠模糊和低对比做出“画面在呼吸”的高级感。
+ */
 .chat-task-loading {
-  background:
-    radial-gradient(120% 120% at 15% 0%, rgb(99 102 241 / 0.16), transparent 62%),
-    radial-gradient(120% 120% at 85% 100%, rgb(236 72 153 / 0.14), transparent 62%),
-    var(--color-surface-hover);
+  background: var(--color-surface-hover);
 }
 
 .chat-task-loading::before {
   content: "";
   position: absolute;
-  inset: -35%;
-  background: conic-gradient(from 0deg, transparent 0 22%, rgb(129 140 248 / 0.42) 34%, transparent 46% 58%, rgb(244 114 182 / 0.34) 70%, transparent 82%);
-  filter: blur(16px);
-  animation: chat-task-orbit 7s linear infinite;
+  inset: -30%;
+  background:
+    radial-gradient(closest-side, var(--aurora-a), transparent 72%) 16% 22% / 58% 58% no-repeat,
+    radial-gradient(closest-side, var(--aurora-b), transparent 72%) 84% 30% / 54% 54% no-repeat,
+    radial-gradient(closest-side, var(--aurora-c), transparent 72%) 56% 88% / 62% 62% no-repeat;
+  filter: blur(24px) saturate(112%);
+  animation: aurora-drift 34s ease-in-out infinite alternate;
+  will-change: transform;
   pointer-events: none;
 }
 
@@ -1718,21 +1784,28 @@ ui-model {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.3) 50%, transparent 62%);
-  animation: chat-task-sheen 2.6s ease-in-out infinite;
+  background: radial-gradient(115% 90% at 50% 118%, var(--aurora-veil), transparent 62%);
+  animation: aurora-breathe 11s ease-in-out infinite;
   pointer-events: none;
 }
 
-@keyframes chat-task-orbit {
-  to {
-    transform: rotate(360deg);
-  }
+@keyframes aurora-drift {
+  0% { transform: translate3d(-2%, -1%, 0) scale(1.02) rotate(-1.5deg); }
+  50% { transform: translate3d(2%, 2%, 0) scale(1.08) rotate(1.5deg); }
+  100% { transform: translate3d(-1%, 3%, 0) scale(1.04) rotate(-0.6deg); }
 }
 
-@keyframes chat-task-sheen {
-  0% { transform: translateX(-60%); opacity: 0; }
-  40% { opacity: 1; }
-  100% { transform: translateX(60%); opacity: 0; }
+@keyframes aurora-breathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.82; }
+}
+
+/* 系统里关了动态效果就不动，只保留静态柔光 */
+@media (prefers-reduced-motion: reduce) {
+  .chat-task-loading::before,
+  .chat-task-loading::after {
+    animation: none;
+  }
 }
 
 .chat-task-image, .chat-task-state {

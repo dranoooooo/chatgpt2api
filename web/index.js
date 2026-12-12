@@ -1904,6 +1904,7 @@ Alpine.data("chat", () => {
     imageTick: 0,
     stick: true,
     pinning: 0,
+    intentBound: false,
     layoutWatch: null,
 
     /** 图片优先用本地缓存那一份：平台重启把图删了，只要这台设备看过就还能显示。 */
@@ -1987,11 +1988,25 @@ Alpine.data("chat", () => {
       [80, 240, 600].forEach((ms) => setTimeout(() => { if (this.stick) toBottom(); }, ms));
     },
 
+    /**
+     * 用户只要动了一下（滚轮、触摸、拖动、按键），就立刻交出滚动权：
+     * 之后新内容再多也不把人拽回底部，直到他自己滚回最下面。
+     */
+    bindScrollIntent(el) {
+      if (this.intentBound) return;
+      this.intentBound = true;
+      const release = () => { this.stick = false; };
+      ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"].forEach((name) => {
+        el.addEventListener(name, release, { passive: true });
+      });
+    },
+
     /** 停留在底部时跟随新内容滚动；切换记录后直接定位到底部。 */
     follow(el) {
       const changed = this.activeId !== followed;
       followed = this.activeId;
       this.streamEl = el;
+      this.bindScrollIntent(el);
       this.watchLayout(el);
       this.onChatScroll(el);
       if (!this.messages.length) return;
@@ -2014,12 +2029,16 @@ Alpine.data("chat", () => {
 
     onChatScroll(el) {
       this.streamEl = el;
-      // 自己滚出来的 scroll 事件不参与判断，否则图片撑高时会被误判成“用户往上翻了”
-      if (Date.now() - (this.pinning || 0) < 200) return;
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
       this.showScroll = gap > el.clientHeight / 2;
-      // 离底部很近就算“跟随中”；用户主动往上翻就不再把他拽回来。
-      this.stick = gap < 80;
+      // 回到最下面（或本来就贴着底）才恢复跟随
+      if (gap < 40) {
+        this.stick = true;
+        return;
+      }
+      // 自己程序化滚动触发的那一下不参与判断，否则图片撑高会被误判成“用户往上翻”
+      if (Date.now() - (this.pinning || 0) < 150) return;
+      this.stick = false;
     },
 
     scrollToBottom(behavior = "smooth") {
@@ -3076,6 +3095,7 @@ Alpine.store("app", {
   path: "",
   bare: true,
   navOpen: false,
+  theme: document.documentElement.dataset.theme || "light",
   version: "",
   latest: "",
   releases: [],
@@ -3083,6 +3103,14 @@ Alpine.store("app", {
   checking: false,
   get admin() {
     return this.session?.role === ADMIN;
+  },
+  /** 深浅色只影响本机：写进 localStorage，下次打开按上次的选择直接渲染。 */
+  toggleTheme() {
+    this.theme = this.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = this.theme;
+    try {
+      localStorage.setItem("chatgpt2api_theme", this.theme);
+    } catch (error) {}
   },
   get nav() {
     return !this.bare && this.admin;
