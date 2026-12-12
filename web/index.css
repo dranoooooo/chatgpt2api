@@ -1559,6 +1559,8 @@ ui-model {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* 贴底时给最后一张卡留出一点余量，不会被输入框边缘切掉 */
+  scroll-padding-bottom: var(--space-4);
 }
 
 .chat-thread {
@@ -1694,20 +1696,43 @@ ui-model {
   pointer-events: none;
 }
 
+/* 生图中的光效：底色柔光呼吸 + 缓慢环绕的彩色光带 + 一层薄掠光，接近即梦 / Google Flow 的质感 */
+.chat-task-loading {
+  background:
+    radial-gradient(120% 120% at 15% 0%, rgb(99 102 241 / 0.16), transparent 62%),
+    radial-gradient(120% 120% at 85% 100%, rgb(236 72 153 / 0.14), transparent 62%),
+    var(--color-surface-hover);
+}
+
+.chat-task-loading::before {
+  content: "";
+  position: absolute;
+  inset: -35%;
+  background: conic-gradient(from 0deg, transparent 0 22%, rgb(129 140 248 / 0.42) 34%, transparent 46% 58%, rgb(244 114 182 / 0.34) 70%, transparent 82%);
+  filter: blur(16px);
+  animation: chat-task-orbit 7s linear infinite;
+  pointer-events: none;
+}
+
 .chat-task-loading::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / 0.65) 50%, transparent 70%);
-  transform: translateX(-100%);
-  animation: chat-task-sweep 1.6s ease-in-out infinite;
+  background: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.3) 50%, transparent 62%);
+  animation: chat-task-sheen 2.6s ease-in-out infinite;
   pointer-events: none;
 }
 
-@keyframes chat-task-sweep {
+@keyframes chat-task-orbit {
   to {
-    transform: translateX(100%);
+    transform: rotate(360deg);
   }
+}
+
+@keyframes chat-task-sheen {
+  0% { transform: translateX(-60%); opacity: 0; }
+  40% { opacity: 1; }
+  100% { transform: translateX(60%); opacity: 0; }
 }
 
 .chat-task-image, .chat-task-state {
@@ -1809,6 +1834,25 @@ ui-model {
 
 .chat-task-rerun .icon-sm {
   flex: none;
+}
+
+/* “全部重新生成”和“删除这一轮”必须一条基准线：统一高度、去掉额外内边距 */
+.chat-task-actions {
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.chat-task-actions > .btn {
+  height: 28px;
+  min-height: 28px;
+  padding-block: 0;
+  line-height: 1;
+}
+
+.chat-task-actions > .btn-square {
+  flex: none;
+  width: 28px;
+  min-width: 28px;
 }
 
 .chat-task-foot {
@@ -1927,8 +1971,10 @@ ui-model {
 .composer-chips {
   display: flex;
   gap: var(--space-2);
+  /* 横向滚动容器的纵向溢出会被一起裁掉，所以给按钮留出内边距、按钮本身收进框内 */
   overflow-x: auto;
-  padding: var(--space-1);
+  overflow-y: hidden;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
 }
 
 .composer-add {
@@ -1995,8 +2041,8 @@ ui-model {
 .composer-chip .chip-pen {
   top: auto;
   right: auto;
-  bottom: calc(var(--space-1) * -1);
-  left: calc(var(--space-1) * -1);
+  bottom: 2px;
+  left: 2px;
   z-index: 3;
   width: 24px;
   height: 24px;
@@ -2007,8 +2053,9 @@ ui-model {
 }
 
 .composer-chip .chip-remove {
-  top: calc(var(--space-1) * -1);
-  right: calc(var(--space-1) * -1);
+  /* 收进缩略图右上角：不会被 .composer-chips 的横向滚动裁掉 */
+  top: 2px;
+  right: 2px;
   z-index: 4;
 }
 
@@ -2337,7 +2384,7 @@ ui-model {
 
   .composer-chips {
     gap: var(--space-1);
-    padding: 0;
+    padding: 2px 6px 2px 2px;
   }
 
   .composer-add {
@@ -2349,6 +2396,28 @@ ui-model {
   .composer-chip {
     width: 40px;
     height: 40px;
+  }
+
+  /* 手机上缩略图只有 40px：两个角上的按钮各缩到 16px，不互相压住也不出框 */
+  .composer-chip button {
+    width: 16px;
+    height: 16px;
+    top: 2px;
+    right: 2px;
+  }
+
+  .composer-chip .chip-pen {
+    right: auto;
+    top: auto;
+    bottom: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+  }
+
+  .composer-chip ui-icon {
+    width: 10px;
+    height: 10px;
   }
 
   /* 隐藏“参考素材 N 个”说明行，省出一行高度 */

@@ -283,7 +283,10 @@
         <button type="button" class="btn btn-sm chat-new" @click="newRecord()"><ui-icon name="square-pen" class="icon-sm"></ui-icon>新建</button>
         <div class="row row-between chat-side-head">
           <span>记录 <span class="num" x-text="list.length"></span></span>
-          <button type="button" class="btn btn-ghost btn-xs btn-square btn-plain text-danger" aria-label="清空" x-show="list.length" :disabled="loading" @click="clearAll()"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
+          <span class="row">
+            <button type="button" class="btn btn-ghost btn-xs btn-square btn-plain tooltip tooltip-bottom" data-tip="清理本机缓存（不动服务器）" aria-label="清理本机缓存" @click="clearLocalCache()"><ui-icon name="hard-drive" class="icon-sm"></ui-icon></button>
+            <button type="button" class="btn btn-ghost btn-xs btn-square btn-plain text-danger" aria-label="清空" x-show="list.length" :disabled="loading" @click="clearAll()"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
+          </span>
         </div>
         <nav class="chat-list" aria-label="创作记录">
           <template x-for="item in list" :key="item.id">
@@ -338,7 +341,7 @@
 
                 <template x-if="message.role === 'assistant'">
                   <div class="vstack vstack-md">
-                    <div class="row row-end">
+                    <div class="row row-end chat-task-actions">
                       <button type="button" class="btn btn-ghost btn-xs tooltip chat-task-rerun" data-tip="这一轮所有图重新生成" aria-label="全部重新生成" x-show="message.image_turn && parts(message, 'image_task').length" @click="retryTurn(index, message)"><ui-icon name="rotate-ccw" class="icon-sm"></ui-icon><span class="text-xs">全部重新生成</span></button>
                       <button type="button" class="btn btn-ghost btn-xs btn-square btn-plain tooltip tooltip-left text-danger" data-tip="删除这一轮" aria-label="删除这一轮" @click="removeTurn(index)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
                     </div>
@@ -351,7 +354,7 @@
                         <div class="chat-task">
                           <div class="chat-task-media" :class="{ 'chat-task-loading': part.status === 'running' || part.status === 'queued' }" :style="{ aspectRatio: part.ratio === 'auto' ? '1' : part.ratio.replace(':', ' / ') }">
                             <template x-if="part.status === 'success'">
-                              <button type="button" class="chat-zoom chat-task-image" x-data="{ dim: part.width ? part.width + '×' + part.height : '' }" @click="openImage(message, part)"><img :src="thumbUrl(part.url)" :alt="'结果 ' + part.index" loading="lazy" @error="if ($el.src !== part.url) { $el.src = part.url } else { $el.closest('.chat-task-image').classList.add('is-missing') }" @load="if(!dim) dim = $event.target.naturalWidth + '×' + $event.target.naturalHeight"><span class="chat-task-badge num" x-show="dim" x-text="dim"></span></button>
+                              <button type="button" class="chat-zoom chat-task-image" x-data="{ dim: part.width ? part.width + '×' + part.height : '' }" @click="openImage(message, part)"><img :src="imageSrc(part.url)" :alt="'结果 ' + part.index" loading="lazy" @error="if ($el.src !== part.url) { $el.src = part.url } else { $el.closest('.chat-task-image').classList.add('is-missing') }" @load="if(!dim) dim = $event.target.naturalWidth + '×' + $event.target.naturalHeight"><span class="chat-task-badge num" x-show="dim" x-text="dim"></span></button>
                             </template>
                             <template x-if="part.status !== 'success'">
                               <div class="chat-task-state" :class="{ 'has-error': part.status === 'error' }">

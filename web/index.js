@@ -10,6 +10,54 @@ const LAST_CHAT_KEY = "chatgpt2api_last_chat";
 // 整轮重生成进行中的轮次，避免连点重复提交
 const retryingTurns = new Set();
 
+/* ---------- 本地缓存：会话与缩略图存进 IndexedDB，打开历史先读本地 ---------- */
+const CACHE_DB = "chatgpt2api_cache";
+const localImages = new Map();   // 图片地址 → 本地 blob 地址，命中就不再走网络
+const IMAGE_CACHE_LIMIT = 600;   // 最多缓存多少张缩略图，防止把手机空间吃满
+const cacheStore = (() => {
+  let opening;
+  const open = () => {
+    if (opening) return opening;
+    opening = new Promise((resolve) => {
+      try {
+        if (!("indexedDB" in window)) return resolve(null);
+        const request = indexedDB.open(CACHE_DB, 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          ["conversations", "images", "meta"].forEach((name) => {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          });
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return opening;
+  };
+  const run = async (store, mode, action) => {
+    const db = await open();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const request = action(db.transaction(store, mode).objectStore(store));
+        request.onsuccess = () => resolve(request.result ?? null);
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  };
+  return {
+    get: (key, store = "conversations") => run(store, "readonly", (s) => s.get(key)),
+    put: (key, value, store = "conversations") => run(store, "readwrite", (s) => s.put(value, key)),
+    del: (key, store = "conversations") => run(store, "readwrite", (s) => s.delete(key)),
+    count: (store = "images") => run(store, "readonly", (s) => s.count()),
+    clear: () => Promise.all(["conversations", "images", "meta"].map((store) => run(store, "readwrite", (s) => s.clear()))),
+  };
+})();
+
 /**
  * 移动端禁止整页缩放。iOS Safari 会忽略 viewport 里的 maximum-scale / user-scalable，
  * 光靠 <meta> 和输入框 16px 只能防"聚焦放大"，防不住双指捏合；这里拦掉 Safari 的
@@ -215,6 +263,37 @@ function uid() {
 
 /** 后端真实任务编号是数字；pending-* 是前端占位编号，不能发给 /api/tasks。 */
 const isRealTaskId = (id) => id != null && !String(id).startsWith("pending-");
+
+/** 每条会话一条保存队列：同一时刻只有一个保存在飞，避免旧快照盖掉新状态（图“退回去”）。 */
+const saveChains = new Map();
+
+/**
+ * 会话瘦身：参考图预览只留最近 3 轮，更早的换一行文字占位。
+ * 预览图是 base64，一张几十上百 KB，轮次一多整条会话就变成几 MB，每次同步都要整条来回搬。
+ */
+const KEEP_REFERENCE_TURNS = 3;
+const slimConversation = (messages, keepTurns = KEEP_REFERENCE_TURNS) => {
+  if (!Array.isArray(messages)) return messages;
+  const turnIndexes = [];
+  messages.forEach((message, index) => {
+    if (message && message.image_turn) turnIndexes.push(index);
+  });
+  const keep = new Set(turnIndexes.slice(-keepTurns));
+  const drop = new Set();
+  turnIndexes.forEach((index) => {
+    if (!keep.has(index) && index > 0) drop.add(index - 1);
+  });
+  if (!drop.size) return messages;
+  return messages.map((message, index) => {
+    if (drop.has(index) && Array.isArray(message.content) && message.content.some((part) => part.type === "image_url")) {
+      return { ...message, content: [...message.content.filter((part) => part.type !== "image_url"), { type: "text", text: "〔参考图已省略〕" }] };
+    }
+    if (!keep.has(index) && message.image_turn && Array.isArray(message.image_turn.references) && message.image_turn.references.length) {
+      return { ...message, image_turn: { ...message.image_turn, references: [], references_omitted: true } };
+    }
+    return message;
+  });
+};
 
 /** 复制文本。navigator.clipboard 同样只在安全上下文可用，HTTP 访问时退回 execCommand。 */
 async function writeClipboard(text) {
@@ -753,14 +832,17 @@ const imageStages = [
   { label: "下载图片", match: ["正在下载图片"] },
   { label: "保存图片", match: ["正在保存图片", "正在上传图床"] },
 ];
-/** 未命中任何已知文案时，用兜底文案而不是显示后端原始字符串，避免把内部措辞漏给用户。 */
+/**
+ * 卡片上直接显示后端上报的原始阶段文案，一个字都不改——这样和日志页逐字一致。
+ * 步骤点只负责点亮到第几步，文案本身不做二次包装。
+ */
 const taskStage = (part) => {
   if (part.status === "success") return { step: 5, label: "已完成" };
-  if (part.status === "queued") return { step: 1, label: "排队中 · 等待空闲名额" };
-  const progress = part.progress || "";
+  const progress = (part.progress || "").trim();
+  if (part.status === "queued") return { step: 1, label: progress || "已提交 · 正在交给后端" };
   const index = imageStages.findIndex((stage) => stage.match.some((word) => progress.includes(word)));
-  if (index < 0) return { step: 1, label: "准备中" };
-  return { step: index + 1, label: `第 ${index + 1}/5 步 · ${imageStages[index].label}` };
+  if (index < 0) return { step: 1, label: progress || "正在生成" };
+  return { step: index + 1, label: progress };
 };
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
 const running = (part) => part.status === "queued" || part.status === "running";
@@ -848,13 +930,26 @@ Alpine.data("chat", () => {
     init() {
       elapsedTimer = setInterval(() => { this.now = Date.now(); }, 1000);
       this.restoreDraft();
+      // 侧栏先用本地缓存的记录列表，网络回来再覆盖，避免打开就空着
+      cacheStore.get("list", "meta").then((cached) => {
+        if (Array.isArray(cached) && cached.length && !this.list.length) this.list = cached;
+      });
       api("/v1/models").then((result) => {
         const ids = [...new Set(result.data.map((item) => item.id))];
         this.models = [...new Set(["auto", ...result.data.filter((item) => item.type !== "image").map((item) => item.id)])];
         this.imageModels = result.data.filter((item) => item.type === "image").map((item) => item.id);
         if (this.type === "image") this.model = this.imageModels[0] || "auto";
       }).catch((error) => this.error = error.message);
-      api("/api/conversations").then((result) => this.list = result).catch((error) => this.error = error.message);
+      api("/api/conversations").then(async (result) => {
+        this.list = result;
+        // 别的设备删掉的记录，本地缓存也一起删，免得下次又从本地“冒”出来
+        const ids = new Set(result.map((item) => String(item.id)));
+        const cachedList = await cacheStore.get("list", "meta");
+        (Array.isArray(cachedList) ? cachedList : []).forEach(({ id }) => {
+          if (!ids.has(String(id))) cacheStore.del(String(id));
+        });
+        cacheStore.put("list", result.map(({ id, title, type }) => ({ id, title, type })), "meta");
+      }).catch((error) => this.error = error.message);
       // 回到创作台时接着打开上次的会话，正在生成的任务由 select 里的 poll 续上。
       const lastChat = localStorage.getItem(LAST_CHAT_KEY);
       if (lastChat) this.select(Number(lastChat) || lastChat);
@@ -946,12 +1041,37 @@ Alpine.data("chat", () => {
       this.error = "";
       this.sideOpen = false;
       try {
+        // 本地有缓存就先渲染，网络回来再对齐：打开旧会话不用等服务器
+        const cached = await cacheStore.get(String(id));
+        if (cached && pageRuntime.isLatest("chat:select", seq)) {
+          this.loaded[id] = cached;
+          localStorage.setItem(LAST_CHAT_KEY, String(id));
+          this.pinBottom();
+          this.hydrateImages(cached.messages);
+        }
         const record = await api(`/api/conversations/${id}`);
         if (!pageRuntime.isLatest("chat:select", seq)) return;
-        this.loaded[id] = record;
         localStorage.setItem(LAST_CHAT_KEY, String(id));
-        this.markPendingFailed(record);
-        const recordMode = creationModes.find((item) => item.types.includes(record.type))?.value;
+        // 平台那份比本地还旧（本地刚生成完、保存还没落库）就保住本地并推上去，别把新内容冲掉；
+        // 其余情况以平台为准，这样手机和电脑之间才是同步的。
+        const localCount = this.loaded[id]?.messages?.length || 0;
+        const serverCount = record.messages?.length || 0;
+        const keepLocal = localCount > serverCount;
+        if (!keepLocal) {
+          this.loaded[id] = record;
+          this.hydrateImages(record.messages);
+          this.cacheRecord(id);
+        } else {
+          this.hydrateImages(this.loaded[id].messages);
+          this.saveLater(id);
+        }
+        await this.claimOrphans(id);
+        if (!pageRuntime.isLatest("chat:select", seq)) return;
+        this.markPendingFailed(this.loaded[id]);
+        // 老记录可能还背着几 MB 的参考图预览：第一次打开时顺手瘦身写回，之后每次打开都快。
+        const current = this.loaded[id];
+        if (current.type === "image" && JSON.stringify(current.messages || []).length > 600000) this.saveLater(id);
+        const recordMode = creationModes.find((item) => item.types.includes(current.type))?.value;
         if (recordMode) this.setMode(recordMode);
         this.poll(id);
       } catch (error) {
@@ -961,6 +1081,60 @@ Alpine.data("chat", () => {
         if (localStorage.getItem(LAST_CHAT_KEY) === String(id)) localStorage.removeItem(LAST_CHAT_KEY);
         this.error = error.message;
       }
+    },
+
+    /**
+     * 认领：提交请求的响应丢了（超时、断网、中途刷新），但后端其实已经建好了任务。
+     * 用后端任务表按「提示词 + 提交时间」把这一轮找回来，避免“日志里有图、框里报错”。
+     * 只认领带提交时间戳的新轮次；老记录没有时间戳就不认，宁可不认也不认错。
+     */
+    async claimOrphans(id) {
+      const record = this.loaded[id];
+      if (!record) return;
+      const orphans = [];
+      (record.messages || []).forEach((message, index) => {
+        const turn = message && message.image_turn;
+        if (!turn || !turn.at) return;
+        const parts = this.parts(message, "image_task");
+        if (!parts.length || parts.every((part) => isRealTaskId(part.task_id))) return;
+        orphans.push({ index, message, turn, parts });
+      });
+      if (!orphans.length) return;
+      let items = [];
+      try {
+        items = (await api("/api/tasks?type=image_generation")).items || [];
+      } catch {
+        return;
+      }
+      const used = new Set();
+      (record.messages || []).forEach((message) => this.parts(message, "image_task").forEach((part) => {
+        if (isRealTaskId(part.task_id)) used.add(String(part.task_id));
+      }));
+      let adopted = false;
+      for (const orphan of orphans) {
+        const at = Number(orphan.turn.at);
+        if (!Number.isFinite(at)) continue;
+        // 时间窗：提交前 2 分钟到提交后 30 分钟，避免把别的轮次的任务认成自己的。
+        const candidates = items.filter((task) => {
+          if (!task || used.has(String(task.id))) return false;
+          if (task.prompt !== orphan.turn.prompt) return false;
+          const created = Date.parse(task.created_at);
+          return Number.isFinite(created) && created >= at - 120000 && created <= at + 30 * 60000;
+        }).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+        if (!candidates.length) continue;
+        let next = 0;
+        const content = orphan.message.content.map((part) => {
+          if (part.type !== "image_task" || isRealTaskId(part.task_id)) return part;
+          const task = candidates[next];
+          if (!task) return part;
+          next += 1;
+          used.add(String(task.id));
+          adopted = true;
+          return imagePart(task, part.index, part.total, part.ratio);
+        });
+        record.messages[orphan.index] = { ...orphan.message, content };
+      }
+      if (adopted) this.saveLater(id);
     },
 
     /** 刷新/重新打开记录时，尚未拿到后端编号的占位卡片不能一直等待，标记为提交中断。 */
@@ -984,6 +1158,7 @@ Alpine.data("chat", () => {
       try {
         await api(`/api/conversations/${item.id}`, { method: "DELETE" });
         this.list = this.list.filter((entry) => entry.id !== item.id);
+        cacheStore.del(String(item.id));
         if (this.activeId === item.id) {
           this.activeId = null;
           localStorage.removeItem(LAST_CHAT_KEY);
@@ -1023,6 +1198,10 @@ Alpine.data("chat", () => {
       try {
         await api("/api/conversations", { method: "DELETE" });
         this.list = [];
+        await cacheStore.clear();
+        localImages.forEach((src) => URL.revokeObjectURL(src));
+        localImages.clear();
+        this.imageTick++;
         this.activeId = null;
         this.sideOpen = false;
       } catch (error) {
@@ -1030,27 +1209,58 @@ Alpine.data("chat", () => {
       }
     },
 
-    /** 更新本地记录并同步保存。 */
+    /** 更新本地记录并同步保存（等写库完成）。 */
     async save(id, changes) {
       Object.assign(this.loaded[id], changes);
-      await api(`/api/conversations/${id}`, { method: "PATCH", body: changes });
+      await this.enqueueSave(id);
+    },
+
+    /** 只排队、不等待的保存：界面立刻继续，写库在后台按顺序进行。 */
+    saveLater(id) {
+      this.enqueueSave(id).catch(() => {});
+    },
+
+    /**
+     * 保存排队：同一条会话永远只有一个保存在飞。
+     * 队列只发“当前内存里的最新一份”，所以即使短时间连着改好几次，也不会出现旧内容盖掉新内容。
+     */
+    enqueueSave(id) {
+      const prev = saveChains.get(id) || Promise.resolve();
+      const run = prev.then(() => this.flushConversation(id), () => this.flushConversation(id));
+      saveChains.set(id, run.catch(() => {}));
+      return run;
+    },
+
+    flushConversation(id) {
+      const record = this.loaded[id];
+      if (!record) return Promise.resolve();
+      // 生图记录每次写库前瘦身：老轮次的参考图 base64 不再反复搬运。
+      if (record.type === "image") record.messages = slimConversation(record.messages);
+      const body = { messages: record.messages };
+      if (record.extra !== undefined) body.extra = record.extra;
+      return api(`/api/conversations/${id}`, { method: "PATCH", body }).then((data) => {
+        this.cacheRecord(id);
+        return data;
+      });
     },
 
     /** 有当前记录就一直追加一轮，只有用户点「新建」后（无当前记录）的第一次提交才创建记录；turn 只含本轮用户消息，不带上下文。 */
-    async begin(type, model, title, content, extra) {
+    async begin(type, model, title, content, extra, tail) {
       const turn = [{ role: "user", content }];
+      const appended = tail ? [...turn, tail] : turn;
       if (this.active) {
-        const messages = [...this.active.messages, ...turn];
+        const messages = [...this.active.messages, ...appended];
         // 先在本地追加用户消息，页面立即显示提示词，再后台同步到服务端。
         this.loaded[this.activeId].messages = messages;
         await this.save(this.activeId, { messages });
         return { id: this.activeId, messages, turn };
       }
-      const created = await api("/api/conversations", { method: "POST", body: { title: title.slice(0, 30), type, model, messages: turn, extra } });
+      // 新建记录时把占位卡片一起发过去，省掉紧接着的一次整条保存。
+      const created = await api("/api/conversations", { method: "POST", body: { title: title.slice(0, 30), type, model, messages: appended, extra } });
       this.loaded[created.id] = created;
       this.list.unshift({ id: created.id, title: created.title, type });
       this.activeId = created.id;
-      return { id: created.id, messages: turn, turn };
+      return { id: created.id, messages: appended, turn };
     },
 
     async addImages(files) {
@@ -1329,7 +1539,8 @@ Alpine.data("chat", () => {
     },
 
     async runImageTurn(prompt, model, settings, refs) {
-      const turn = { token: uid(), prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })) };
+      // at 记录点击提交的时刻：提交响应丢了也能按“提示词 + 时间”把后端任务认领回来。
+      const turn = { token: uid(), prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })), at: Date.now() };
       const extra = { image_settings: turn.settings };
       this.imageActive++;
       this.submitting++;
@@ -1344,20 +1555,21 @@ Alpine.data("chat", () => {
         }));
         const referenceContent = userContent(prompt, refs);
         if (this.active) {
-          // 已有记录：先在本地追加提示词和占位框，再后台保存，避免点击后长时间空白。
+          // 已有记录：本地立刻贴上提示词和占位框，保存丢到后台排队，不再等它写完才去提交。
           id = this.activeId;
           base = [...this.active.messages];
           userMsg = { role: "user", content: referenceContent };
-          const localMessages = [...base, userMsg, assistant(placeholderParts)];
-          this.loaded[id].messages = localMessages;
-          this.scrollToBottom();
-          await this.save(id, { messages: localMessages, extra });
+          this.loaded[id].messages = [...base, userMsg, assistant(placeholderParts)];
+          this.loaded[id].extra = extra;
+          // 立刻贴到新卡最底部：不等到计时开始，卡片一出生就是完整可见的
+          this.stick = true;
+          this.pinBottom();
+          this.cacheRecord(id);
+          this.saveLater(id);
         } else {
-          ({ id, messages: base } = await this.begin("image", model, prompt, referenceContent, extra));
-          const localMessages = [...base, assistant(placeholderParts)];
-          this.loaded[id].messages = localMessages;
-          this.scrollToBottom();
-          await this.save(id, { messages: localMessages, extra });
+          ({ id, messages: base } = await this.begin("image", model, prompt, referenceContent, extra, assistant(placeholderParts)));
+          this.stick = true;
+          this.pinBottom();
         }
         // 占位卡片已经显示出来，提交动作转到后台：按钮立刻停止转圈，
         // 用户可以马上再点一次发送，不用等整条提交链路跑完。
@@ -1371,7 +1583,8 @@ Alpine.data("chat", () => {
         if (id) {
           const fallbackParts = placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
           const fallbackMessages = [...(base || []), ...(userMsg ? [userMsg] : []), assistant(fallbackParts)];
-          await this.save(id, { messages: fallbackMessages });
+          this.loaded[id].messages = fallbackMessages;
+          this.saveLater(id);
         }
       } finally {
         this.imageActive--;
@@ -1414,9 +1627,11 @@ Alpine.data("chat", () => {
         const at = messages.findIndex((message) => message.image_turn?.token === turn.token);
         if (at >= 0) messages[at] = { ...messages[at], content: parts };
         else messages.push({ role: "assistant", content: parts, image_turn: turn });
-        await this.save(id, { messages, extra: { ...extra, image_task_ids: ids } });
+        this.loaded[id].messages = messages;
+        this.loaded[id].extra = { ...extra, image_task_ids: ids };
+        this.saveLater(id);
         this.scrollToBottom("auto");
-        // 轮询放后台执行，不阻塞本轮提交流程，避免全局状态一直卡在等待中。
+        // 一拿到任务编号就开查进度，不等保存写完——保存慢不会再拖住进度显示。
         this.poll(id);
       } catch (error) {
         this.error = error.message;
@@ -1426,34 +1641,30 @@ Alpine.data("chat", () => {
         const messages = this.loaded[id]?.messages || [];
         const at = messages.findIndex((message) => message.image_turn?.token === turn.token);
         if (at >= 0) messages[at] = { ...messages[at], content: fallbackParts };
-        try {
-          await this.save(id, { messages });
-        } catch (saveError) {
-          // 保存失败也不影响后端任务继续跑。
-        }
+        this.saveLater(id);
       }
     },
 
     /**
+     * 会话里还需要对账的任务编号：只问 success 之外的；真实编号的 error 卡也要问，
+     * 因为前端可能只是保存/请求失败被误标，后端其实已经出图。
+     */
+    pendingIds(id) {
+      const record = this.loaded[id];
+      if (!record) return [];
+      return record.messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && !(part.status === "error" && part.confirmed) && isRealTaskId(part.task_id)).map((part) => part.task_id);
+    },
+
+    /**
      * 轮询会话里未结束的生图任务直到全部结束。
-     * 三条约束：页面不可见时不发请求；间隔 3 秒；进度先改内存，最多每 5 秒落一次库，
-     * 任务收尾或离开会话时立即落库，避免每跳一次进度就整条会话重写。
+     * 三条约束：页面不可见时不发请求；刚提交的 20 秒内 1.5 秒一轮、之后 3 秒；
+     * 进度只改内存，任务收尾才写一次库——过程中不再整条会话来回搬，进度才跟得上。
      */
     async poll(id) {
       if (this.polling.has(id)) return;
       this.polling.add(id);
       let dirty = false;
-      let flushedAt = Date.now();
-      // 落库只发当前内存里的最新快照：延迟落库期间用户可能又点了重试，不能拿旧数组盖回去。
-      const flush = async () => {
-        dirty = false;
-        flushedAt = Date.now();
-        try {
-          await api(`/api/conversations/${id}`, { method: "PATCH", body: { messages: this.loaded[id].messages } });
-        } catch (saveError) {
-          // 对话记录同步失败不影响下一轮对账，内存里的状态仍然正确。
-        }
-      };
+      const startedAt = Date.now();
       try {
         while (!this.gone) {
           if (this.activeId !== id) break;
@@ -1463,7 +1674,7 @@ Alpine.data("chat", () => {
           }
           // 只有 success 才不再对账：真实 task_id 的 error 卡也要继续查，
           // 因为前端可能只是保存/请求失败被误标，后端其实已经出图。
-          const ids = this.loaded[id].messages.flatMap((message) => this.parts(message, "image_task")).filter((part) => part.status !== "success" && !(part.status === "error" && part.confirmed) && isRealTaskId(part.task_id)).map((part) => part.task_id);
+          const ids = this.pendingIds(id);
           if (!ids.length) break;
           let found;
           try {
@@ -1474,6 +1685,7 @@ Alpine.data("chat", () => {
             continue;
           }
           let changed = false;
+          let freshSuccess = false;
           const messages = this.loaded[id].messages.map((message) => {
             const oldParts = this.parts(message, "image_task");
             if (!oldParts.some((part) => found.has(part.task_id))) return message;
@@ -1481,26 +1693,33 @@ Alpine.data("chat", () => {
               if (!found.has(part.task_id)) return part;
               const next = imagePart(found.get(part.task_id), part.index, part.total, part.ratio);
               if (!sameImagePart(part, next)) changed = true;
+              if (next.status === "success" && part.status !== "success") freshSuccess = true;
               return next;
             }) };
           });
           if (changed) {
-            // 先更新界面（内存），再决定要不要落库：5 秒一写，任务收尾必写。
+            // 只改界面，不写库：写库留到任务收尾，避免每跳一次进度就把整条会话搬一遍。
             this.loaded[id].messages = messages;
             dirty = true;
-            const settled = [...found.values()].some((task) => !running({ status: task.status }));
-            if (settled || Date.now() - flushedAt >= uiConfig.taskSaveSecs * 1000) await flush();
-            if (!this.showScroll) this.scrollToBottom("auto");
+            if (freshSuccess) {
+              this.hydrateImages(messages);
+              this.pinBottom();
+            } else if (this.stick) {
+              this.pinBottom(false);
+            }
           }
-          await sleep(uiConfig.taskPollSecs * 1000);
+          // 刚提交的头 20 秒用 1.5 秒一轮：先让你看到真的开始跑了；之后回到 3 秒，不白耗服务器。
+          await sleep(Date.now() - startedAt < 20000 ? 1500 : uiConfig.taskPollSecs * 1000);
         }
-        if (dirty) await flush();
+        if (dirty) await this.enqueueSave(id).catch(() => {});
         this.loadQuota();
       } catch (error) {
         // 离开会话后后台轮询报错不打断当前页面。
         if (this.activeId === id) this.error = error.message;
       } finally {
         this.polling.delete(id);
+        // 收尾那一瞬间可能刚好有新任务进来（点了重新生成），自查一次，避免没人接手。
+        if (this.activeId === id && !this.gone && this.pendingIds(id).length) setTimeout(() => this.poll(id), 800);
       }
     },
 
@@ -1524,7 +1743,8 @@ Alpine.data("chat", () => {
       this.scrollToBottom("auto");
       let submitError = null;
       try {
-        const refs = turn.references.map((ref) => ({ ...ref }));
+        const refs = turn.references.map((ref) => ({ ...ref })).filter((ref) => ref && ref.url);
+        if (turn.references_omitted) toast("旧轮次的参考图已省略，这轮按原提示词重画");
         const created = [];
         let first = null;
         try {
@@ -1546,13 +1766,14 @@ Alpine.data("chat", () => {
           ? imagePart(created[index], index + 1, count, turn.settings.ratio)
           : { ...placeholders[index], status: "error", error: submitError?.message || "提交失败" });
         this.loaded[id].messages[at] = assistant;
-        await this.save(id, { messages: this.loaded[id].messages, extra: { image_settings: turn.settings, image_task_ids: ids } });
+        this.loaded[id].extra = { image_settings: turn.settings, image_task_ids: ids };
+        this.saveLater(id);
         this.poll(id);
       } catch (error) {
         this.error = error.message;
         assistant.content = placeholders.map((part) => ({ ...part, status: "error", error: error.message, confirmed: true }));
         this.loaded[id].messages[at] = assistant;
-        await this.save(id, { messages: this.loaded[id].messages }).catch(() => {});
+        this.saveLater(id);
       } finally {
         retryingTurns.delete(key);
       }
@@ -1563,7 +1784,12 @@ Alpine.data("chat", () => {
       retrying.add(failed.task_id);
       const id = this.activeId;
       this.error = "";
-      const replace = (taskId, part) => this.save(id, { messages: this.loaded[id].messages.map((message, index) => index === messageIndex ? { ...message, content: message.content.map((item) => item.task_id === taskId ? part : item) } : message) });
+      // 只改内存，不写库：进度由 poll 统一对账，收尾才落一次盘。
+      const replace = (taskId, part) => {
+        const message = this.loaded[id]?.messages[messageIndex];
+        if (!message) return;
+        message.content = message.content.map((item) => item.task_id === taskId ? part : item);
+      };
       // 先把这张卡改成“排队中”：后端慢的时候，点下去也要立刻有反应。
       const placeholder = { ...failed, task_id: `pending-${uid()}`, status: "queued", progress: "重新提交中", error: "", confirmed: false, url: null };
       this.loaded[id].messages[messageIndex].content = this.loaded[id].messages[messageIndex].content.map((item) => item.task_id === failed.task_id ? placeholder : item);
@@ -1571,19 +1797,16 @@ Alpine.data("chat", () => {
       try {
         const previous = isRealTaskId(failed.task_id) ? (await api(`/api/tasks?ids=${failed.task_id}`)).items[0] : undefined;
         // 参考图只用 url 提交，不需要重新下载成 base64，这一步省掉能快好几秒。
-        const refs = turn.references.map((ref) => ({ ...ref }));
-        let part = imagePart(await this.submitImage(turn.prompt, turn.model, turn.settings, refs, previous?.history_id || previous?.id, previous?.turn_id || previous?.id), failed.index, failed.total, failed.ratio);
-        await replace(placeholder.task_id, part);
-        while (running(part)) {
-          await sleep(2000);
-          const next = imagePart((await api(`/api/tasks?ids=${part.task_id}`)).items[0], failed.index, failed.total, failed.ratio);
-          await replace(part.task_id, next);
-          part = next;
-        }
-        this.loadQuota();
+        const refs = turn.references.map((ref) => ({ ...ref })).filter((ref) => ref && ref.url);
+        if (turn.references_omitted) toast("旧轮次的参考图已省略，这张按原提示词重画");
+        const part = imagePart(await this.submitImage(turn.prompt, turn.model, turn.settings, refs, previous?.history_id || previous?.id, previous?.turn_id || previous?.id), failed.index, failed.total, failed.ratio);
+        replace(placeholder.task_id, part);
+        this.saveLater(id);
+        this.poll(id);
       } catch (error) {
         this.error = error.message;
-        await replace(placeholder.task_id, { ...placeholder, status: "error", error: error.message, confirmed: true }).catch(() => {});
+        replace(placeholder.task_id, { ...placeholder, status: "error", error: error.message, confirmed: true });
+        this.saveLater(id);
       } finally {
         retrying.delete(failed.task_id);
         this.loading = retrying.size > 0;
@@ -1667,32 +1890,142 @@ Alpine.data("chat", () => {
     },
 
     taskMeta(part) {
-      if (part.status === "success") return `${(part.duration_ms / 1000).toFixed(1)}s`;
+      // duration_ms 缺失时（老记录、异常收尾）不显示 NaN，退回按起止时间估算。
+      if (part.status === "success") {
+        const ms = Number.isFinite(part.duration_ms) ? part.duration_ms : this.elapsed(part) * 1000;
+        return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+      }
       if (part.status === "running" || part.status === "queued") return `${this.elapsed(part).toFixed(1)}s`;
       return part.status === "error" ? "生成失败" : "等待中";
     },
 
     lightbox,
     thumbUrl,
+    imageTick: 0,
+    stick: true,
+    pinning: 0,
+    layoutWatch: null,
 
-    /** 停留在底部时跟随新内容滚动，切换记录后直接定位到底部。 */
+    /** 图片优先用本地缓存那一份：平台重启把图删了，只要这台设备看过就还能显示。 */
+    imageSrc(url) {
+      this.imageTick;
+      if (!url) return url;
+      const thumb = thumbUrl(url);
+      return localImages.get(thumb) || localImages.get(url) || thumb;
+    },
+
+    /** 把这条会话的缩略图灌进内存缓存：有本地文件直接用，没有就顺手存一份。 */
+    async hydrateImages(messages) {
+      const urls = [];
+      (messages || []).forEach((message) => this.parts(message, "image_task").forEach((part) => {
+        if (part.status === "success" && part.url) urls.push(part.url);
+      }));
+      // 只处理最近 12 张：一次打开不要把 0.5 核占满
+      for (const url of urls.slice(-12)) {
+        const thumb = thumbUrl(url);
+        if (localImages.has(thumb)) continue;
+        const blob = await cacheStore.get(thumb, "images");
+        if (blob) {
+          this.rememberImage(thumb, URL.createObjectURL(blob));
+          this.imageTick++;
+          continue;
+        }
+        try {
+          const response = await fetch(thumb);
+          if (!response.ok) continue;
+          const data = await response.blob();
+          if (data.size > 900 * 1024) continue;
+          this.rememberImage(thumb, URL.createObjectURL(data));
+          this.imageTick++;
+          if ((await cacheStore.count("images")) < IMAGE_CACHE_LIMIT) cacheStore.put(thumb, data, "images");
+        } catch {
+          // 拉不到就继续用网络地址，不影响显示
+        }
+      }
+    },
+
+    /** 记一张本地图片地址；超过上限就把最早的那张释放掉，内存不会一直涨。 */
+    rememberImage(key, src) {
+      localImages.set(key, src);
+      while (localImages.size > 300) {
+        const oldest = localImages.keys().next().value;
+        const old = localImages.get(oldest);
+        localImages.delete(oldest);
+        if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+      }
+    },
+
+    /** 会话和记录列表写进本地：下次打开先读这里，不用等网络。 */
+    cacheRecord(id) {
+      const record = this.loaded[id];
+      if (!record) return;
+      // 一定要转成纯 JSON 再存：直接塞 Vue 的响应式代理，IndexedDB 会报 DataCloneError 且静默失败
+      const snapshot = JSON.parse(JSON.stringify({ id: record.id, title: record.title, type: record.type, model: record.model, messages: slimConversation(record.messages), extra: record.extra }));
+      cacheStore.put(String(id), snapshot);
+      cacheStore.put("list", this.list.map(({ id: itemId, title, type }) => ({ id: itemId, title, type })), "meta");
+    },
+
+    async clearLocalCache() {
+      if (!await confirmDialog({ title: "清理本地缓存", text: "只清掉这台设备缓存的历史和图片，服务器上的记录不受影响。确定清理吗？", ok: "清理" })) return;
+      await cacheStore.clear();
+      localImages.forEach((src) => URL.revokeObjectURL(src));
+      localImages.clear();
+      this.imageTick++;
+      toast("本地缓存已清理", "success");
+    },
+
+    /** 贴到底部：立刻一次，再在布局稳定后补几次，图加载完也不会差半屏。 */
+    pinBottom(delays = true) {
+      const el = this.streamEl || document.querySelector(".chat-stream");
+      if (!el) return;
+      const toBottom = () => { el.scrollTop = el.scrollHeight; this.showScroll = false; this.pinning = Date.now(); };
+      this.$nextTick(() => {
+        toBottom();
+        requestAnimationFrame(toBottom);
+      });
+      if (!delays) return;
+      [80, 240, 600].forEach((ms) => setTimeout(() => { if (this.stick) toBottom(); }, ms));
+    },
+
+    /** 停留在底部时跟随新内容滚动；切换记录后直接定位到底部。 */
     follow(el) {
       const changed = this.activeId !== followed;
       followed = this.activeId;
       this.streamEl = el;
+      this.watchLayout(el);
       this.onChatScroll(el);
       if (!this.messages.length) return;
-      if (changed || el.scrollHeight - el.scrollTop - el.clientHeight < 120) this.$nextTick(() => el.scrollTop = el.scrollHeight);
+      if (changed) {
+        this.stick = true;
+        this.pinBottom();
+        return;
+      }
+      if (this.stick) this.pinBottom();
+    },
+
+    /** 输入框变高、图片加载完成都会改变可视高度：跟着重新贴底，避免最后一张被挡一半。 */
+    watchLayout(el) {
+      if (typeof ResizeObserver !== "function" || this.layoutWatch) return;
+      const dock = document.querySelector(".chat-dock");
+      const thread = el.querySelector(".chat-thread");
+      this.layoutWatch = new ResizeObserver(() => { if (this.stick) this.pinBottom(false); });
+      [dock, thread].forEach((target) => { if (target) this.layoutWatch.observe(target); });
     },
 
     onChatScroll(el) {
       this.streamEl = el;
-      this.showScroll = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight / 2;
+      // 自己滚出来的 scroll 事件不参与判断，否则图片撑高时会被误判成“用户往上翻了”
+      if (Date.now() - (this.pinning || 0) < 200) return;
+      const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+      this.showScroll = gap > el.clientHeight / 2;
+      // 离底部很近就算“跟随中”；用户主动往上翻就不再把他拽回来。
+      this.stick = gap < 80;
     },
 
     scrollToBottom(behavior = "smooth") {
       const el = this.streamEl || document.querySelector(".chat-stream");
       if (!el) return;
+      this.stick = true;
       const scrollBehavior = ["smooth", "auto", "instant"].includes(behavior) ? behavior : "smooth";
       this.$nextTick(() => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2771,6 +3104,10 @@ Alpine.store("app", {
     this.releases = parseChangelog(changelog);
   },
   logout() {
+    // 换账号前把本机缓存清掉，避免下一个登录的人看到上一个人的记录
+    cacheStore.clear();
+    localImages.forEach((src) => URL.revokeObjectURL(src));
+    localImages.clear();
     session.clear();
     this.session = null;
     navigate("/login");
