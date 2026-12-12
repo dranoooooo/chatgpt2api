@@ -1561,15 +1561,13 @@ Alpine.data("chat", () => {
           userMsg = { role: "user", content: referenceContent };
           this.loaded[id].messages = [...base, userMsg, assistant(placeholderParts)];
           this.loaded[id].extra = extra;
-          // 立刻贴到新卡最底部：不等到计时开始，卡片一出生就是完整可见的
-          this.stick = true;
-          this.pinBottom();
+          // 平滑滚到新卡底部：能看见滚动过程，卡片一出生就完整可见
+          this.smoothPin();
           this.cacheRecord(id);
           this.saveLater(id);
         } else {
           ({ id, messages: base } = await this.begin("image", model, prompt, referenceContent, extra, assistant(placeholderParts)));
-          this.stick = true;
-          this.pinBottom();
+          this.smoothPin();
         }
         // 占位卡片已经显示出来，提交动作转到后台：按钮立刻停止转圈，
         // 用户可以马上再点一次发送，不用等整条提交链路跑完。
@@ -1879,8 +1877,10 @@ Alpine.data("chat", () => {
     },
 
     turnMeta(turn) {
-      const { ratio, count } = turn.settings;
-      return `${turn.model} · ${ratio} · ${count} 张`;
+      // 老记录或外部写入的会话可能没有 settings，缺字段就少显示一段，别让整页报错
+      const settings = turn && turn.settings ? turn.settings : {};
+      const pieces = [turn && turn.model, settings.ratio, settings.count ? `${settings.count} 张` : ""].filter(Boolean);
+      return pieces.join(" · ") || "生图";
     },
 
     elapsed(part) {
@@ -1975,6 +1975,26 @@ Alpine.data("chat", () => {
       toast("本地缓存已清理", "success");
     },
 
+    /** 点生图后先平滑滚下去，动画走完再校准一次，不做瞬间跳转。 */
+    smoothPin() {
+      const el = this.streamEl || document.querySelector(".chat-stream");
+      if (!el) return;
+      this.stick = true;
+      this.smoothUntil = Date.now() + 900;
+      this.$nextTick(() => {
+        requestAnimationFrame(() => {
+          el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+          this.showScroll = false;
+        });
+      });
+      [720, 1150].forEach((ms) => setTimeout(() => {
+        if (!this.stick) return;
+        el.scrollTop = el.scrollHeight;
+        this.lastTop = el.scrollTop;
+        this.pinning = Date.now();
+      }, ms));
+    },
+
     /** 贴到底部：立刻一次，再在布局稳定后补几次，图加载完也不会差半屏。 */
     pinBottom(delays = true) {
       const el = this.streamEl || document.querySelector(".chat-stream");
@@ -1985,7 +2005,9 @@ Alpine.data("chat", () => {
         requestAnimationFrame(toBottom);
       });
       if (!delays) return;
-      [80, 240, 600].forEach((ms) => setTimeout(() => { if (this.stick) toBottom(); }, ms));
+      [80, 240, 600].forEach((ms) => setTimeout(() => {
+        if (this.stick && Date.now() >= (this.smoothUntil || 0)) toBottom();
+      }, ms));
     },
 
     /**
@@ -2017,7 +2039,10 @@ Alpine.data("chat", () => {
       if (typeof ResizeObserver !== "function" || this.layoutWatch) return;
       const dock = document.querySelector(".chat-dock");
       const thread = el.querySelector(".chat-thread");
-      this.layoutWatch = new ResizeObserver(() => { if (this.stick) this.pinBottom(false); });
+      this.layoutWatch = new ResizeObserver(() => {
+        if (!this.stick || Date.now() < (this.smoothUntil || 0)) return;
+        this.pinBottom(false);
+      });
       [dock, thread].forEach((target) => { if (target) this.layoutWatch.observe(target); });
     },
 
@@ -2033,8 +2058,8 @@ Alpine.data("chat", () => {
         this.stick = false;
         return;
       }
-      // 只有真正贴到底才恢复跟随，差 40px 也算翻到上面了
-      if (gap < 4) {
+      // 只有真正贴到底才恢复跟随；留 12px 容差，避免小数像素把跟随关掉
+      if (gap < 12) {
         this.stick = true;
         return;
       }
