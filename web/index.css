@@ -143,10 +143,10 @@
   --noise: 0;
 
   /* 生图加载态用的柔光色：浅色下是淡彩，深色下换成低亮度霓虹 */
-  --aurora-a: rgb(122 138 255 / 0.5);
-  --aurora-b: rgb(255 150 200 / 0.44);
-  --aurora-c: rgb(118 212 255 / 0.42);
-  --aurora-veil: rgb(255 255 255 / 0.3);
+  --aurora-a: rgb(102 118 255 / 0.72);
+  --aurora-b: rgb(255 122 190 / 0.62);
+  --aurora-c: rgb(86 205 255 / 0.58);
+  --aurora-veil: rgb(255 255 255 / 0.22);
 }
 
 /* 深色模式：只覆写语义色，组件全部沿用 Token，不单独写一套样式 */
@@ -182,10 +182,10 @@
   --color-warning: #fbbf24;
   --shadow-popover: 0 12px 32px -12px rgb(0 0 0 / 62%), 0 0 0 1px var(--color-border);
   --shadow-dialog: 0 24px 64px -24px rgb(0 0 0 / 72%);
-  --aurora-a: rgb(112 132 255 / 0.5);
-  --aurora-b: rgb(232 118 192 / 0.36);
-  --aurora-c: rgb(86 190 255 / 0.34);
-  --aurora-veil: rgb(255 255 255 / 0.08);
+  --aurora-a: rgb(104 122 255 / 0.62);
+  --aurora-b: rgb(232 96 176 / 0.5);
+  --aurora-c: rgb(72 186 255 / 0.46);
+  --aurora-veil: rgb(255 255 255 / 0.06);
 }
 
 :root[data-theme="dark"] ::selection {
@@ -1604,19 +1604,6 @@ ui-model {
   display: none;
 }
 
-/* 创作台右上角的深浅色切换，手机和桌面都能随手点到 */
-.chat-theme {
-  position: absolute;
-  top: var(--space-2);
-  right: var(--space-2);
-  z-index: 12;
-  color: var(--color-text-muted);
-}
-
-.chat-theme:hover {
-  color: var(--color-text);
-}
-
 .chat-stream {
   flex: 1;
   min-height: 0;
@@ -1751,10 +1738,11 @@ ui-model {
   bottom: var(--space-2);
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-inverse);
-  color: var(--color-text-inverse);
+  /* 半透明黑底白字：深浅两个主题下都压得住画面，不会闪出白块 */
+  background: rgb(17 17 20 / 0.62);
+  color: #fff;
   font-size: var(--text-xs);
-  opacity: 0.75;
+  opacity: 0.9;
   pointer-events: none;
 }
 
@@ -1774,8 +1762,8 @@ ui-model {
     radial-gradient(closest-side, var(--aurora-a), transparent 72%) 16% 22% / 58% 58% no-repeat,
     radial-gradient(closest-side, var(--aurora-b), transparent 72%) 84% 30% / 54% 54% no-repeat,
     radial-gradient(closest-side, var(--aurora-c), transparent 72%) 56% 88% / 62% 62% no-repeat;
-  filter: blur(24px) saturate(112%);
-  animation: aurora-drift 34s ease-in-out infinite alternate;
+  filter: blur(22px) saturate(122%);
+  animation: aurora-drift 18s ease-in-out infinite alternate;
   will-change: transform;
   pointer-events: none;
 }
@@ -1785,19 +1773,19 @@ ui-model {
   position: absolute;
   inset: 0;
   background: radial-gradient(115% 90% at 50% 118%, var(--aurora-veil), transparent 62%);
-  animation: aurora-breathe 11s ease-in-out infinite;
+  animation: aurora-breathe 8s ease-in-out infinite;
   pointer-events: none;
 }
 
 @keyframes aurora-drift {
-  0% { transform: translate3d(-2%, -1%, 0) scale(1.02) rotate(-1.5deg); }
-  50% { transform: translate3d(2%, 2%, 0) scale(1.08) rotate(1.5deg); }
-  100% { transform: translate3d(-1%, 3%, 0) scale(1.04) rotate(-0.6deg); }
+  0% { transform: translate3d(-6%, -4%, 0) scale(1.04) rotate(-3deg); }
+  50% { transform: translate3d(6%, 5%, 0) scale(1.14) rotate(3deg); }
+  100% { transform: translate3d(-4%, 7%, 0) scale(1.06) rotate(-1.5deg); }
 }
 
 @keyframes aurora-breathe {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 0.82; }
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 
 /* 系统里关了动态效果就不动，只保留静态柔光 */
@@ -2100,25 +2088,26 @@ ui-model {
   padding: 0;
   border: 0;
   border-radius: var(--radius-full);
-  background: var(--color-surface-inverse);
-  color: var(--color-text-inverse);
+  background: #111;
+  color: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.28);
   cursor: pointer;
 }
 
 .composer-chip ui-icon {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
 }
 
 /* 标注按钮放到左下角，和右上角的移除分开，缩略图上不至于挤成一团 */
 .composer-chip .chip-pen {
   top: auto;
   right: auto;
-  bottom: 2px;
-  left: 2px;
+  bottom: -2px;
+  left: -2px;
   z-index: 3;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   /* 实心深色圆 + 白色笔，缩略图再小也能一眼看到 */
   background: #111;
   color: #fff;
@@ -2126,9 +2115,9 @@ ui-model {
 }
 
 .composer-chip .chip-remove {
-  /* 收进缩略图右上角：不会被 .composer-chips 的横向滚动裁掉 */
-  top: 2px;
-  right: 2px;
+  /* 右上角稍往外一点：和左下角的笔拉开距离，不容易误按 */
+  top: -2px;
+  right: -2px;
   z-index: 4;
 }
 
@@ -2471,26 +2460,34 @@ ui-model {
     height: 40px;
   }
 
-  /* 手机上缩略图只有 40px：两个角上的按钮各缩到 16px，不互相压住也不出框 */
+  /* 手机上缩略图只有 40px：两个按钮各 16px，各自往外挪 2px，按起来不挤也不误触 */
   .composer-chip button {
     width: 16px;
     height: 16px;
-    top: 2px;
-    right: 2px;
+    top: -2px;
+    right: -2px;
   }
 
   .composer-chip .chip-pen {
     right: auto;
     top: auto;
-    bottom: 2px;
-    left: 2px;
-    width: 18px;
-    height: 18px;
+    bottom: -2px;
+    left: -2px;
+    width: 16px;
+    height: 16px;
   }
 
   .composer-chip ui-icon {
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
+  }
+
+  /* 手机上图片尺寸角标缩到一半左右，不压画面 */
+  .chat-task-badge {
+    padding: 1px 3px;
+    border-radius: 4px;
+    font-size: 9px;
+    line-height: 1.4;
   }
 
   /* 隐藏“参考素材 N 个”说明行，省出一行高度 */

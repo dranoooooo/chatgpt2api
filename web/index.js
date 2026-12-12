@@ -865,7 +865,7 @@ const recordIcons = { chat: "message-circle", image: "image", speech: "audio-lin
 
 Alpine.data("chat", () => {
   const retrying = new Set();
-  let followed, recorder, elapsedTimer;
+  let recorder, elapsedTimer;
 
   return {
     modes: creationModes,
@@ -1979,7 +1979,7 @@ Alpine.data("chat", () => {
     pinBottom(delays = true) {
       const el = this.streamEl || document.querySelector(".chat-stream");
       if (!el) return;
-      const toBottom = () => { el.scrollTop = el.scrollHeight; this.showScroll = false; this.pinning = Date.now(); };
+      const toBottom = () => { el.scrollTop = el.scrollHeight; this.lastTop = el.scrollTop; this.showScroll = false; this.pinning = Date.now(); };
       this.$nextTick(() => {
         toBottom();
         requestAnimationFrame(toBottom);
@@ -1997,25 +1997,19 @@ Alpine.data("chat", () => {
       this.intentBound = true;
       const release = () => { this.stick = false; };
       ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"].forEach((name) => {
-        el.addEventListener(name, release, { passive: true });
+        el.addEventListener(name, release, { passive: true, capture: true });
       });
     },
 
-    /** 停留在底部时跟随新内容滚动；切换记录后直接定位到底部。 */
-    follow(el) {
-      const changed = this.activeId !== followed;
-      followed = this.activeId;
+    /**
+     * 只在挂载时绑定一次：之前用 x-effect 每次渲染都跑，pinBottom 里写的状态
+     * 又会触发 effect 再跑，形成"一直贴底"的自激循环，手指一滑就被拽回去。
+     */
+    initStream(el) {
       this.streamEl = el;
       this.bindScrollIntent(el);
       this.watchLayout(el);
       this.onChatScroll(el);
-      if (!this.messages.length) return;
-      if (changed) {
-        this.stick = true;
-        this.pinBottom();
-        return;
-      }
-      if (this.stick) this.pinBottom();
     },
 
     /** 输入框变高、图片加载完成都会改变可视高度：跟着重新贴底，避免最后一张被挡一半。 */
@@ -2031,13 +2025,19 @@ Alpine.data("chat", () => {
       this.streamEl = el;
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
       this.showScroll = gap > el.clientHeight / 2;
-      // 回到最下面（或本来就贴着底）才恢复跟随
-      if (gap < 40) {
+      const moved = el.scrollTop;
+      const up = typeof this.lastTop === "number" && moved < this.lastTop - 2;
+      this.lastTop = moved;
+      // 手指往上翻（位置变小）就一定交出滚动权，手机上也不靠触摸事件兜底
+      if (up) {
+        this.stick = false;
+        return;
+      }
+      // 只有真正贴到底才恢复跟随，差 40px 也算翻到上面了
+      if (gap < 4) {
         this.stick = true;
         return;
       }
-      // 自己程序化滚动触发的那一下不参与判断，否则图片撑高会被误判成“用户往上翻”
-      if (Date.now() - (this.pinning || 0) < 150) return;
       this.stick = false;
     },
 
