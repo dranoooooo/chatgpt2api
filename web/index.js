@@ -1628,7 +1628,8 @@ Alpine.data("chat", () => {
         this.loaded[id].messages = messages;
         this.loaded[id].extra = { ...extra, image_task_ids: ids };
         this.saveLater(id);
-        this.scrollToBottom("auto");
+        // 平滑滚到底的过程中不要硬跳打断，交给 smoothPin 的分段校准收尾
+        if (Date.now() >= (this.smoothUntil || 0)) this.scrollToBottom("auto");
         // 一拿到任务编号就开查进度，不等保存写完——保存慢不会再拖住进度显示。
         this.poll(id);
       } catch (error) {
@@ -1906,6 +1907,8 @@ Alpine.data("chat", () => {
     pinning: 0,
     intentBound: false,
     layoutWatch: null,
+    /** 用户是否主动滑动过（手指/滚轮）：只有这种情况才真正放弃贴底 */
+    userScrolled: false,
 
     /** 图片优先用本地缓存那一份：平台重启把图删了，只要这台设备看过就还能显示。 */
     imageSrc(url) {
@@ -1980,16 +1983,21 @@ Alpine.data("chat", () => {
       const el = this.streamEl || document.querySelector(".chat-stream");
       if (!el) return;
       this.stick = true;
-      this.smoothUntil = Date.now() + 900;
+      this.userScrolled = false;
+      this.smoothUntil = Date.now() + 1000;
       this.$nextTick(() => {
         requestAnimationFrame(() => {
           el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
           this.showScroll = false;
         });
       });
-      [720, 1150].forEach((ms) => setTimeout(() => {
-        if (!this.stick) return;
-        el.scrollTop = el.scrollHeight;
+      // 分段校准：卡片是逐层长高的（占位 → 真实任务 → 出图），
+      // 只要用户没主动滑动，就一直把它送到最底部，中途撑高也不会停半屏。
+      [620, 980, 1450, 2100].forEach((ms) => setTimeout(() => {
+        if (this.userScrolled) return;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return;
+        el.scrollTo({ top: el.scrollHeight, behavior: ms < 1450 ? "smooth" : "auto" });
+        this.stick = true;
         this.lastTop = el.scrollTop;
         this.pinning = Date.now();
       }, ms));
@@ -1999,6 +2007,8 @@ Alpine.data("chat", () => {
     pinBottom(delays = true) {
       const el = this.streamEl || document.querySelector(".chat-stream");
       if (!el) return;
+      // 用户已经自己滑上去了就别把人拽回来
+      if (this.userScrolled) return;
       const toBottom = () => { el.scrollTop = el.scrollHeight; this.lastTop = el.scrollTop; this.showScroll = false; this.pinning = Date.now(); };
       this.$nextTick(() => {
         toBottom();
@@ -2017,7 +2027,7 @@ Alpine.data("chat", () => {
     bindScrollIntent(el) {
       if (this.intentBound) return;
       this.intentBound = true;
-      const release = () => { this.stick = false; };
+      const release = () => { this.stick = false; this.userScrolled = true; };
       ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"].forEach((name) => {
         el.addEventListener(name, release, { passive: true, capture: true });
       });
@@ -2040,10 +2050,11 @@ Alpine.data("chat", () => {
       const dock = document.querySelector(".chat-dock");
       const thread = el.querySelector(".chat-thread");
       this.layoutWatch = new ResizeObserver(() => {
-        if (!this.stick || Date.now() < (this.smoothUntil || 0)) return;
+        if (this.userScrolled || !this.stick || Date.now() < (this.smoothUntil || 0)) return;
         this.pinBottom(false);
       });
-      [dock, thread].forEach((target) => { if (target) this.layoutWatch.observe(target); });
+      // 除了输入框和内容，滚动视口本身（手机键盘收起、横竖屏切换）变化时也要重新贴底
+      [dock, thread, el].forEach((target) => { if (target) this.layoutWatch.observe(target); });
     },
 
     onChatScroll(el) {
@@ -2051,11 +2062,18 @@ Alpine.data("chat", () => {
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
       this.showScroll = gap > el.clientHeight / 2;
       const moved = el.scrollTop;
+      // 程序自己触发的平滑滚动途中，gap 天然大于 0，不能当成"用户离开底部"，
+      // 否则滚动还没走完就交出了跟随权，最后停在半屏。
+      if (Date.now() < (this.smoothUntil || 0) && !this.userScrolled) {
+        this.lastTop = moved;
+        return;
+      }
       const up = typeof this.lastTop === "number" && moved < this.lastTop - 2;
       this.lastTop = moved;
       // 手指往上翻（位置变小）就一定交出滚动权，手机上也不靠触摸事件兜底
       if (up) {
         this.stick = false;
+        this.userScrolled = true;
         return;
       }
       // 只有真正贴到底才恢复跟随；留 12px 容差，避免小数像素把跟随关掉
@@ -2070,6 +2088,7 @@ Alpine.data("chat", () => {
       const el = this.streamEl || document.querySelector(".chat-stream");
       if (!el) return;
       this.stick = true;
+      this.userScrolled = false;
       const scrollBehavior = ["smooth", "auto", "instant"].includes(behavior) ? behavior : "smooth";
       this.$nextTick(() => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
