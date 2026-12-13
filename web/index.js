@@ -100,6 +100,17 @@ function errorText(value) {
   return typeof value.message === "string" ? value.message : errorText(value.error);
 }
 
+/**
+ * 浏览器层面的连接失败（服务器重启、网络切换、连接被中间层掐断）只有英文的
+ * "Failed to fetch"，对使用者毫无信息量。统一翻译成能照着操作的提示。
+ */
+const NETWORK_FAILURE = /failed to fetch|networkerror|load failed|net::err|network error/i;
+function networkText(error) {
+  const text = typeof error === "string" ? error : error?.message || "";
+  if (NETWORK_FAILURE.test(text) || text === "TypeError") return "网络中断，未确认是否已提交；稍后点重新生成即可";
+  return text || "请求失败";
+}
+
 /* ---------- 前端运行参数 ---------- */
 // 默认值只是兜底；登录后从 /api/runtime 读环境和面板配置，避免把节奏写死在代码里。
 const uiConfig = { taskPollSecs: 3, taskSaveSecs: 5, httpTimeoutSecs: 30, httpLongTimeoutSecs: 120, taskQueryTimeoutSecs: 15 };
@@ -1577,9 +1588,9 @@ Alpine.data("chat", () => {
       } catch (error) {
         this.submitting--;
         this.loading = this.submitting > 0;
-        this.error = error.message;
+        this.error = networkText(error);
         if (id) {
-          const fallbackParts = placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
+          const fallbackParts = placeholderParts.map((part) => ({ ...part, status: "error", error: networkText(error) }));
           const fallbackMessages = [...(base || []), ...(userMsg ? [userMsg] : []), assistant(fallbackParts)];
           this.loaded[id].messages = fallbackMessages;
           this.saveLater(id);
@@ -1619,7 +1630,7 @@ Alpine.data("chat", () => {
         const ids = created.map((task) => String(task.id));
         parts = Array.from({ length: settings.count }, (_, index) => created[index]
           ? imagePart(created[index], index + 1, settings.count, settings.ratio)
-          : { ...placeholderParts[index], status: "error", error: submitError?.message || "提交失败" });
+          : { ...placeholderParts[index], status: "error", error: submitError ? networkText(submitError) : "提交失败" });
         // 只替换这一轮的助手消息：用户可能在提交期间又发了一轮，整段覆盖会把新的一轮冲掉。
         const messages = this.loaded[id].messages;
         const at = messages.findIndex((message) => message.image_turn?.token === turn.token);
@@ -1633,12 +1644,21 @@ Alpine.data("chat", () => {
         // 一拿到任务编号就开查进度，不等保存写完——保存慢不会再拖住进度显示。
         this.poll(id);
       } catch (error) {
-        this.error = error.message;
-        // 任务已提交后端后，前端保存请求失败不应把仍在生成中的卡片误标为失败；
-        // 保留卡片状态，回到会话时由 poll 从后端重新同步真实状态。
-        const fallbackParts = parts.length ? parts : placeholderParts.map((part) => ({ ...part, status: "error", error: error.message }));
+        const message = networkText(error);
+        this.error = message;
+        // 提交的响应丢了（服务器重启、网络切换）不代表任务没建：立刻按「提示词 + 提交时间」
+        // 去后端认领一次，能找回就直接接着查进度，别让已经扣了额度的图变成一张报错卡。
+        await this.claimOrphans(id).catch(() => {});
+        const turnMessage = (this.loaded[id]?.messages || []).find((item) => item.image_turn?.token === turn.token);
+        const adoptedParts = turnMessage ? this.parts(turnMessage, "image_task") : [];
+        if (adoptedParts.some((part) => isRealTaskId(part.task_id))) {
+          this.poll(id);
+          return;
+        }
+        // 认领不到就按失败展示；任务真的建好了，下次进入这条记录时 claimOrphans 还会再试一次。
+        const fallbackParts = parts.length ? parts : placeholderParts.map((part) => ({ ...part, status: "error", error: message }));
         const messages = this.loaded[id]?.messages || [];
-        const at = messages.findIndex((message) => message.image_turn?.token === turn.token);
+        const at = messages.findIndex((item) => item.image_turn?.token === turn.token);
         if (at >= 0) messages[at] = { ...messages[at], content: fallbackParts };
         this.saveLater(id);
       }
