@@ -6,14 +6,20 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/repository"
 	"github.com/basketikun/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-type TaskHandler struct{ service *service.TaskService }
+type TaskHandler struct {
+	service  *service.TaskService
+	resolver *localImageResolver
+}
 
-func NewTaskHandler(service *service.TaskService) *TaskHandler { return &TaskHandler{service: service} }
+func NewTaskHandler(service *service.TaskService, uploads *service.UploadService, images *service.ImageService, cfg *config.Config) *TaskHandler {
+	return &TaskHandler{service: service, resolver: newLocalImageResolver(uploads, images, cfg)}
+}
 func (h *TaskHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/tasks", h.list)
 	router.POST("/tasks/image-generation", h.imageGeneration)
@@ -25,8 +31,8 @@ func (h *TaskHandler) list(c *gin.Context) {
 	for _, value := range splitQuery(c.Query("ids")) {
 		id, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
-			// 前端占位任务编号（pending-*）还没换成后端真实编号，查询时直接跳过，不按 400 处理。
-			continue
+			writeError(c, http.StatusBadRequest, errors.New("任务编号格式不正确"))
+			return
 		}
 		ids = append(ids, id)
 	}
@@ -53,23 +59,11 @@ func (h *TaskHandler) imageGeneration(c *gin.Context) {
 	if body.Quality == "" {
 		body.Quality = "auto"
 	}
-	var images [][]byte
-	var imageNames, imageMIMEs []string
-	for _, reference := range imageReferences(body.Images) {
-		image, err := decodeImage(c.Request.Context(), reference)
-		if err != nil {
-			writeError(c, http.StatusBadRequest, err)
-			return
-		}
-		images = append(images, image.Data)
-		imageNames = append(imageNames, image.Name)
-		imageMIMEs = append(imageMIMEs, image.MIME)
-	}
-	item, err := h.service.SubmitImage(c.Request.Context(), identity(c), service.ImageRequest{Prompt: body.Prompt, Model: body.Model, Count: body.Count, Size: body.Size, Quality: body.Quality, ResponseFormat: "url", BaseURL: requestBaseURL(c), Images: images, ImageNames: imageNames, ImageMIMEs: imageMIMEs}, body.HistoryID, body.TurnID, "image_generation")
+	item, err := h.service.SubmitImage(c.Request.Context(), identity(c), service.ImageRequest{Prompt: body.Prompt, Model: body.Model, Count: body.Count, Size: body.Size, Quality: body.Quality, ResponseFormat: "url", BaseURL: requestBaseURL(c)}, body.HistoryID, body.TurnID, "image_generation")
 	writeTask(c, item, err)
 }
 func (h *TaskHandler) imageEdit(c *gin.Context) {
-	request, err := parseImageRequest(c)
+	request, err := parseImageRequestWithResolver(c, h.resolver)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
@@ -78,6 +72,7 @@ func (h *TaskHandler) imageEdit(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("image file or image_url is required"))
 		return
 	}
+	request.ResponseFormat = "url"
 	item, err := h.service.SubmitImage(c.Request.Context(), identity(c), request, request.HistoryID, request.TurnID, "image_edit")
 	writeTask(c, item, err)
 }
@@ -97,18 +92,17 @@ func splitQuery(value string) []string {
 func taskResponse(item repository.Task) gin.H {
 	results := make([]gin.H, 0, len(item.Results))
 	for _, result := range item.Results {
-		results = append(results, gin.H{"position": result.Position, "type": result.Type, "name": result.Name, "url": result.URL, "revised_prompt": result.RevisedPrompt, "content_type": result.ContentType, "size": result.Size, "width": result.Width, "height": result.Height})
+		results = append(results, gin.H{"position": result.Position, "type": result.Type, "name": result.Name, "url": result.URL, "revised_prompt": result.RevisedPrompt, "content_type": result.ContentType, "size": result.Size})
 	}
 	return gin.H{"id": item.ID, "title": item.Title, "history_id": item.HistoryID, "turn_id": item.TurnID, "type": item.Type, "status": item.Status, "prompt": item.Prompt, "prompt_deleted": item.PromptDeleted, "results_deleted": item.ResultsDeleted, "model": item.Model, "size": item.Size, "quality": item.Quality, "output_count": item.OutputCount, "error": item.Error, "progress": item.Progress, "duration_ms": item.DurationMS, "input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "total_tokens": item.TotalTokens, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "started_at": item.StartedAt, "ended_at": item.EndedAt, "elapsed_seconds": item.ElapsedSeconds(), "results": results}
 }
 
 type ImageGenerationRequest struct {
-	Prompt    string   `json:"prompt" binding:"required"`
-	HistoryID *int64   `json:"history_id"`
-	TurnID    *int64   `json:"turn_id"`
-	Model     string   `json:"model"`
-	Count     int      `json:"n"`
-	Size      string   `json:"size"`
-	Quality   string   `json:"quality"`
-	Images    []any    `json:"images"`
+	Prompt    string `json:"prompt" binding:"required"`
+	HistoryID *int64 `json:"history_id"`
+	TurnID    *int64 `json:"turn_id"`
+	Model     string `json:"model"`
+	Count     int    `json:"n"`
+	Size      string `json:"size"`
+	Quality   string `json:"quality"`
 }

@@ -59,8 +59,6 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
-	staleCutoff := time.Now().UTC().Add(-time.Duration(s.config.Image.PollTimeoutSeconds*2) * time.Second)
-	_ = s.repo.FailStaleActiveTasks(ctx, staleCutoff, "生图任务长时间无更新，已中断")
 	active, err := s.repo.CountActiveTasks(ctx, identity.ID)
 	if err != nil {
 		return repository.Task{}, err
@@ -188,7 +186,7 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 			}
 			continue
 		}
-		output = append(output, repository.TaskResult{TaskID: task.ID, Position: len(output), Type: "image", Name: "image-" + strconv.Itoa(len(output)+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png", Width: result.Width, Height: result.Height})
+		output = append(output, repository.TaskResult{TaskID: task.ID, Position: len(output), Type: "image", Name: "image-" + strconv.Itoa(len(output)+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png"})
 	}
 	if len(output) == 0 {
 		mu.Lock()

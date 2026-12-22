@@ -246,8 +246,34 @@ const downscale = (src, max = 768) => new Promise((resolve) => {
   image.src = src;
 });
 
+/* ---------- 参考图改为上传服务器拿短地址 ----------
+   以前把参考图压成 base64 直接塞进会话记录，一条记录动辄几百 KB：
+   列表、打开会话、落库都在为这些 base64 付流量。现在只存 /api/uploads/xxx 这种短地址。 */
+const isUploadUrl = (url) => typeof url === "string" && url.startsWith("/api/uploads/");
+const mediaBlobs = new Map();
+const mediaLoading = new Map();
+
+/** 带登录态取图：<img src> 不会带 Authorization，所以这里拉成 Blob 再给页面用。 */
+async function fetchMediaBlob(url) {
+  if (mediaBlobs.has(url)) return mediaBlobs.get(url);
+  if (mediaLoading.has(url)) return mediaLoading.get(url);
+  const task = (async () => (await send(url)).blob())().then((blob) => {
+    mediaBlobs.set(url, blob);
+    return blob;
+  }).finally(() => mediaLoading.delete(url));
+  mediaLoading.set(url, task);
+  return task;
+}
+
+/** 把参考图传到服务器，返回 { name, url, ... }；不再把图片本体塞进请求 JSON。 */
+async function uploadReference(file) {
+  const form = new FormData();
+  form.append("file", file, file.name || "image.png");
+  return api("/api/uploads", { method: "POST", body: form });
+}
+
 async function urlToFile(url, name) {
-  const blob = await (await fetch(url)).blob();
+  const blob = isUploadUrl(url) ? await fetchMediaBlob(url) : await (await fetch(url)).blob();
   return new File([blob], name, { type: blob.type });
 }
 
@@ -862,7 +888,8 @@ const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id:
 const thumbUrl = (url) => url && url.includes("/images/") ? url.replace("/images/", "/image-thumbnails/").replace(/\?v=\d+$/, "") + "?v=480" : url;
 const sameImagePart = (a, b) => Boolean(a && b) && a.task_id === b.task_id && a.status === b.status && a.url === b.url && a.progress === b.progress && a.error === b.error && a.width === b.width && a.height === b.height;
 // 写进会话记录的一律用缩略版，避免几 MB 的 base64 反复回写；发给接口的仍用原图。
-const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.preview || image.url } }))] : text;
+// 会话记录里只落服务器的短地址：以前这里塞的是压过的 base64，一条记录能到几百 KB，列表和打开会话都跟着慢。
+const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
 const sizeOf = (settings) => settings.ratio === "auto" ? "auto" : ratios.find(([value]) => value === settings.ratio).slice(1, 3).join("x");
 const fromUrl = async (url, name) => ({ id: uid(), name, url, file: await urlToFile(url, name) });
 
@@ -915,6 +942,7 @@ Alpine.data("chat", () => {
     promptOpen: {},
     input: "",
     images: [],
+    media: {},
     loading: false,
     submitting: 0,
     imageActive: 0,
@@ -983,10 +1011,27 @@ Alpine.data("chat", () => {
     },
 
     /** 草稿持久化：提示词和参考图在刷新、切换会话后仍保留。 */
+    /** 等图片真正可显示，用于全屏查看这类必须先有地址的场景。 */
+    async imageReady(url) {
+      if (!url) return "";
+      if (!isUploadUrl(url)) return url;
+      if (this.media[url]) return this.media[url];
+      try {
+        const blob = await fetchMediaBlob(url);
+        this.media[url] = URL.createObjectURL(blob);
+      } catch { /* 取不到就留空，查看器会显示占位 */ }
+      return this.media[url] || "";
+    },
+
+    async openPhotos(list, index) {
+      const images = await Promise.all(list.map(async (item) => ({ src: await this.imageReady(item), meta: "" })));
+      lightbox(images, index);
+    },
+
     saveDraft() {
       try {
         // 草稿只存缩略版：localStorage 只有 5MB，原图 base64 会直接超限，导致整份草稿静默丢失。
-      draft.set({ input: this.input, images: this.images.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })) });
+      draft.set({ input: this.input, images: this.images.map(({ id, name, url }) => ({ id, name, url })) });
       } catch { /* 本地存储不足时仅保留在当前页面 */ }
     },
 
@@ -1277,13 +1322,13 @@ Alpine.data("chat", () => {
     async addImages(files) {
       this.error = "";
       try {
-        const images = await Promise.all([...files].map(async (file) => {
+        for (const file of [...files]) {
           if (!file.type.startsWith("image/")) throw new Error(`${file.name} 不是图片文件`);
           if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 超过 10MB`);
-          const url = await readDataUrl(file);
-          return { id: uid(), name: file.name, url, preview: await downscale(url), file };
-        }));
-        this.images.push(...images);
+          const preview = await downscale(await readDataUrl(file));
+          const uploaded = await uploadReference(file);
+          this.images.push({ id: uid(), name: file.name, url: uploaded.url, preview, file });
+        }
         this.saveDraft();
       } catch (error) {
         this.error = error.message;
@@ -1291,11 +1336,12 @@ Alpine.data("chat", () => {
     },
 
     /* ---------- 图上标注：把圈画烧进参考图，再随参考图一起提交 ---------- */
-    openMarkup(id) {
+    async openMarkup(id) {
       const image = this.images.find((item) => item.id === id);
       if (!image) return;
       this.markupId = id;
-      this.markupSrc = image.url;
+      // 草稿恢复的参考图可能只剩服务器短地址，先换成可直接画的本地地址
+      this.markupSrc = await this.imageReady(image.preview || image.url);
       this.markupStrokes = [];
       this.markupEmpty = true;
       this.markupTool = "pen";
@@ -1420,8 +1466,11 @@ Alpine.data("chat", () => {
         ctx.drawImage(base, 0, 0, merged.width, merged.height);
         ctx.drawImage(canvas, 0, 0);
         const url = merged.toDataURL("image/jpeg", 0.9);
-        image.url = url;
+        // 标注后的图同样走上传，会话里只留短地址
         image.preview = await downscale(url, 768);
+        const blob = await (await fetch(url)).blob();
+        const uploaded = await uploadReference(new File([blob], image.name || "image.png", { type: blob.type }));
+        image.url = uploaded.url;
         image.file = null;
         image.marked = true;
         this.saveDraft();
@@ -1543,15 +1592,18 @@ Alpine.data("chat", () => {
     },
 
     async submitImage(prompt, model, settings, refs, historyId, turnId) {
-      const body = { prompt, model, size: sizeOf(settings), n: 1, images: refs.map(({ url }) => url) };
+      // 参考图现在是 server 端地址：带上参考图就必须走 image-edit（生成接口不再收图）。
+      const images = refs.map(({ url }) => url).filter(Boolean);
+      const body = { prompt, model, size: sizeOf(settings), n: 1 };
+      if (images.length) body.images = images;
       if (historyId) body.history_id = historyId;
       if (turnId) body.turn_id = turnId;
-      return api("/api/tasks/image-generation", { method: "POST", body });
+      return api(images.length ? "/api/tasks/image-edit" : "/api/tasks/image-generation", { method: "POST", body });
     },
 
     async runImageTurn(prompt, model, settings, refs) {
       // at 记录点击提交的时刻：提交响应丢了也能按“提示词 + 时间”把后端任务认领回来。
-      const turn = { token: uid(), prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url, preview }) => ({ id, name, url: preview || url })), at: Date.now() };
+      const turn = { token: uid(), prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url }) => ({ id, name, url })), at: Date.now() };
       const extra = { image_settings: turn.settings };
       this.imageActive++;
       this.submitting++;
@@ -1853,7 +1905,8 @@ Alpine.data("chat", () => {
           return;
         }
         this.setMode("image");
-        this.images.push(await fromUrl(url, name));
+        const preview = await downscale(url, 768).catch(() => url);
+        this.images.push({ ...(await fromUrl(url, name)), preview });
         if (turn) {
           this.model = turn.model;
           this.settings = { ...turn.settings };
@@ -1934,6 +1987,13 @@ Alpine.data("chat", () => {
     imageSrc(url) {
       this.imageTick;
       if (!url) return url;
+      // 参考图存的是 /api/uploads 短地址：<img> 带不了登录头，得先换成 Blob 地址。
+      if (isUploadUrl(url)) {
+        if (this.media[url] !== undefined) return this.media[url];
+        this.media[url] = "";
+        fetchMediaBlob(url).then((blob) => { this.media[url] = URL.createObjectURL(blob); }).catch(() => {});
+        return "";
+      }
       const thumb = thumbUrl(url);
       return localImages.get(thumb) || localImages.get(url) || thumb;
     },

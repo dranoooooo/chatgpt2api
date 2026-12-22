@@ -119,12 +119,6 @@ func (r *Repository) FailRunningTasks(ctx context.Context, now time.Time) error 
 	return r.db.WithContext(ctx).Model(&Task{}).Where("status IN ?", []string{"queued", "running"}).Updates(map[string]any{"status": "error", "error": "服务已重启，未完成的任务已中断", "updated_at": now, "ended_at": now}).Error
 }
 
-// FailStaleActiveTasks 把超过截止时间仍停留在排队/运行中的残留任务标记为失败，
-// 避免旧任务一直占用“进行中”计数，导致后续新任务被并发上限拒绝。
-func (r *Repository) FailStaleActiveTasks(ctx context.Context, cutoff time.Time, reason string) error {
-	return r.db.WithContext(ctx).Model(&Task{}).Where("status IN ? AND updated_at < ?", []string{"queued", "running"}, cutoff).Updates(map[string]any{"status": "error", "error": reason, "updated_at": time.Now().UTC(), "ended_at": time.Now().UTC()}).Error
-}
-
 func (r *Repository) DeleteFinishedTasksBefore(ctx context.Context, cutoff time.Time) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ids := tx.Model(&Task{}).Select("id").Where("status IN ? AND updated_at < ?", []string{"success", "error"}, cutoff)
@@ -145,8 +139,6 @@ type TaskResult struct {
 	RevisedPrompt string `gorm:"type:text;not null"`
 	ContentType   string `gorm:"size:128;not null"`
 	Size          int64  `gorm:"not null;default:0"`
-	Width         *int
-	Height        *int
 }
 
 func (TaskResult) TableName() string { return "task_results" }

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/handler"
@@ -33,6 +34,7 @@ func main() {
 	accountBackup := service.NewAccountBackup(repo, cfg)
 	accountService := service.NewAccountService(repo, proxyService, accountBackup)
 	imageService := service.NewImageService(repo, cfg)
+	uploadService := service.NewUploadService(cfg)
 	logService := service.NewLogService(repo)
 	conversationService := service.NewConversationService(repo)
 	catalogService := service.NewCatalogService(accountService, proxyService, cfg)
@@ -48,10 +50,11 @@ func main() {
 	systemHandler.RegisterVersion(engine)
 	imageHandler := handler.NewImageHandler(imageService)
 	imageHandler.RegisterPublic(engine)
-	taskHandler := handler.NewTaskHandler(taskService)
+	taskHandler := handler.NewTaskHandler(taskService, uploadService, imageService, cfg)
 	identity := handler.Identity(authService)
 	api := engine.Group("/api", identity)
 	handler.NewConversationHandler(conversationService).RegisterRoutes(api)
+	handler.NewUploadHandler(uploadService).RegisterRoutes(api)
 	taskHandler.RegisterRoutes(api)
 	admin := engine.Group("/api", identity, handler.Admin)
 	handler.NewAccountHandler(accountService).RegisterRoutes(admin)
@@ -64,14 +67,18 @@ func main() {
 	handler.NewOverviewHandler(service.NewOverviewService(repo)).RegisterRoutes(admin)
 	v1 := engine.Group("/v1", identity)
 	handler.NewCatalogHandler(catalogService, cfg).RegisterRoutes(v1)
-	handler.NewAIHandler(aiService, logService).RegisterRoutes(v1)
+	handler.NewAIHandler(aiService, logService, uploadService, imageService, cfg).RegisterRoutes(v1)
 	handler.NewAudioHandler(audioService, logService).RegisterRoutes(v1)
 	engine.NoRoute(handler.Static("web"))
 	repo.FailRunningTasks(context.Background(), time.Now().UTC())
 	repo.ResetAccountImageInflight(context.Background())
+	// 先从备份仓库拉一次：容器重建后数据库可能是空的，导入能省掉重新登录上游。
 	accountBackup.LoadRemote(context.Background())
+	if err := repo.RecoverLegacyLimitedAccounts(context.Background()); err != nil {
+		log.Printf("恢复历史限流账号失败: %v", err)
+	}
 
-	scheduler := service.NewScheduler(accountService, imageService, taskService, logService, cfg, accountBackup)
+	scheduler := service.NewScheduler(accountService, imageService, uploadService, taskService, logService, cfg, accountBackup)
 	scheduler.Run(ctx)
 	server := &http.Server{Addr: net.JoinHostPort(cfg.Bind, cfg.Port), Handler: engine, ReadHeaderTimeout: 10 * time.Second}
 	go func() {

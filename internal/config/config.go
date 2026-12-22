@@ -52,6 +52,7 @@ type ImageSettings struct {
 	PollInitialWaitSeconds float64      `yaml:"poll_initial_wait_secs" json:"poll_initial_wait_secs"`
 	AccountConcurrency     int          `yaml:"account_concurrency" json:"account_concurrency"`
 	AccountRetries         int          `yaml:"account_retries" json:"account_retries"`
+	AccountDailyLimit      int          `yaml:"account_daily_limit" json:"account_daily_limit"`
 	CodexModel             string       `yaml:"codex_model" json:"codex_model"`
 	CodexImageModel        string       `yaml:"codex_image_model" json:"codex_image_model"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
@@ -86,6 +87,7 @@ type ClearanceSettings struct {
 	RefreshInterval int    `yaml:"refresh_interval" json:"refresh_interval"`
 }
 
+// AccountBackupSettings 账号备份到私有仓库的配置；Repo 为空表示不备份。
 type AccountBackupSettings struct {
 	Repo  string `yaml:"repo" json:"repo"`
 	Path  string `yaml:"path" json:"path"`
@@ -107,7 +109,7 @@ func Load(path string) (*Config, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 180, PollIntervalSeconds: 3, PollInitialWaitSeconds: 5, AccountConcurrency: 3, AccountRetries: 1, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
+	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
 	if len(data) > 0 {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
@@ -292,10 +294,6 @@ func envInt(name string, current int) int {
 	return current
 }
 
-// EnvInt 读取运行期可调的整型环境变量：值有效且 >=0 才生效，否则用 fallback。
-// 处理一次性任务的长耗时参数（延长等待、容错次数）走这里，避免写死在代码里。
-func EnvInt(name string, fallback int) int { return envInt(name, fallback) }
-
 func envFloat(name string, current float64) float64 {
 	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
 		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed >= 0 {
@@ -314,6 +312,8 @@ func envBool(name string, current bool) bool {
 	return current
 }
 
+// applyImageEnv 用平台环境变量覆盖图片相关设置：容器的根目录通常只读，
+// config.yaml 改不了，这类部署只能靠环境变量调参。
 func applyImageEnv(cfg *Config) {
 	cfg.Image.RetentionDays = envInt("IMAGE_RETENTION_DAYS", cfg.Image.RetentionDays)
 	cfg.Image.PollTimeoutSeconds = envInt("IMAGE_POLL_TIMEOUT_SECS", cfg.Image.PollTimeoutSeconds)
@@ -321,6 +321,8 @@ func applyImageEnv(cfg *Config) {
 	cfg.Image.PollInitialWaitSeconds = envFloat("IMAGE_POLL_INITIAL_WAIT_SECS", cfg.Image.PollInitialWaitSeconds)
 	cfg.Image.AccountConcurrency = envInt("IMAGE_ACCOUNT_CONCURRENCY", cfg.Image.AccountConcurrency)
 	cfg.Image.AccountRetries = envInt("IMAGE_ACCOUNT_RETRIES", cfg.Image.AccountRetries)
+	cfg.Image.AccountDailyLimit = envInt("IMAGE_ACCOUNT_DAILY_LIMIT", cfg.Image.AccountDailyLimit)
+	cfg.Image.MinFreeMB = envInt("IMAGE_MIN_FREE_MB", cfg.Image.MinFreeMB)
 	cfg.Account.RemoveConversation = envBool("REMOVE_CONVERSATION_AFTER_RESULT", cfg.Account.RemoveConversation)
 }
 
@@ -351,7 +353,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	// raw 里根本没有 image/account，于是回读时只有本次提交的键，其余字段被清零。
 	image := structMap(c.Image)
 	account := structMap(c.Account)
-	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
+	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_account_daily_limit": "account_daily_limit", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
@@ -425,15 +427,6 @@ func (c *Config) publicLocked() map[string]any {
 	result := publicCopy(c.raw)
 	delete(result, "image")
 	delete(result, "account")
-	// 前端设置页的 x-model 直接绑这些键，缺一个就会拿到 undefined，
-	// 保存时 JSON.stringify(undefined) 再 JSON.parse 直接抛 "undefined" is not valid JSON。
-	result["base_url"] = c.BaseURL
-	result["proxy"] = c.Proxy
-	result["global_system_prompt"] = c.SystemPrompt
-	result["default_upstream_model_name"] = c.DefaultModel
-	result["default_thinking_effort"] = c.ThinkingEffort
-	result["max_upload_mb"] = c.MaxUploadMB
-	result["proxy_runtime"] = structMap(c.ProxyRuntime)
 	result["image_model_name"] = c.ImageModelName
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds
@@ -441,6 +434,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_poll_initial_wait_secs"] = c.Image.PollInitialWaitSeconds
 	result["image_account_concurrency"] = c.Image.AccountConcurrency
 	result["image_account_retries"] = c.Image.AccountRetries
+	result["image_account_daily_limit"] = c.Image.AccountDailyLimit
 	result["image_codex_model"] = c.Image.CodexModel
 	result["image_codex_image_model"] = c.Image.CodexImageModel
 	result["image_min_free_mb"] = c.Image.MinFreeMB
@@ -456,18 +450,6 @@ func (c *Config) publicLocked() map[string]any {
 	maskSecrets(result)
 	return result
 }
-
-// structMap 把结构体转成 map，用于重建 raw 子树的完整字段。
-func structMap(value any) map[string]any {
-	result := map[string]any{}
-	data, err := yaml.Marshal(value)
-	if err != nil {
-		return result
-	}
-	_ = yaml.Unmarshal(data, &result)
-	return result
-}
-
 func publicCopy(values map[string]any) map[string]any {
 	data, _ := yaml.Marshal(values)
 	result := map[string]any{}
@@ -507,4 +489,19 @@ func preserveClearance(current any, incoming any) any {
 	delete(clearance, "has_cf_cookies")
 	delete(clearance, "has_cf_clearance")
 	return next
+}
+
+// EnvInt 读取运行期可调的整型环境变量：值有效且 >=0 才生效，否则用 fallback。
+// 处理一次性任务的长耗时参数（延长等待、容错次数）走这里，避免写死在代码里。
+func EnvInt(name string, fallback int) int { return envInt(name, fallback) }
+
+// structMap 把任意结构体转成 map，用于"以运行值重建配置子树"，避免依赖 raw 里是否残留旧键。
+func structMap(value any) map[string]any {
+	result := map[string]any{}
+	data, err := yaml.Marshal(value)
+	if err != nil {
+		return result
+	}
+	_ = yaml.Unmarshal(data, &result)
+	return result
 }

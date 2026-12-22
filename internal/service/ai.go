@@ -23,6 +23,7 @@ import (
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/protocol"
+	"github.com/basketikun/chatgpt2api/internal/repository"
 	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
 	"github.com/disintegration/imaging"
 )
@@ -59,17 +60,16 @@ type ImageRequest struct {
 	Masks          [][]byte
 	MaskNames      []string
 	MaskMIMEs      []string
-	Progress       func(string)
+	// Progress 上报当前阶段文案，前端卡片靠它显示"正在确认账号额度"这类进度。
+	Progress func(string)
 }
 type ImageResult struct {
-	B64           string
-	URL           string
-	RevisedPrompt string
-	Width         *int
-	Height        *int
+	B64 string
+	URL string
 	// Error 单张图失败的原因；一批多张时只要有一张出图，其余失败项用这个字段带回，
 	// 不再把整批成功结果一起丢掉。
-	Error string
+	Error         string
+	RevisedPrompt string
 }
 type ImageError struct {
 	Err            error
@@ -79,6 +79,7 @@ type ImageError struct {
 	Param          any
 	ConversationID string
 	AccountEmail   string
+	RetryAfter     int
 }
 
 func (e *ImageError) Error() string { return e.Err.Error() }
@@ -266,133 +267,279 @@ func (s *AIService) StoreProtocol(key string, stream bool, value any) {
 	s.cache[key] = cachedProtocol{Value: data, ExpiresAt: now.Add(time.Duration(s.config.Cache.TTLSeconds) * time.Second)}
 }
 
-// generateImage 选一个账号生成一张图；retryable 表示换号重试可能成功（内容违规和没有可用额度不会重试）。
-func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int) (ImageResult, bool, error) {
-	stage := func(text string) {
+// generateImage 选一个账号生成一张图；accountSwitched 表示因账号限流/上传429/401需切换其他账号，retryable 表示换号重试可能成功。
+func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, excludedIDs []int64) (ImageResult, int64, bool, bool, error) {
+	// progress 只负责把阶段文案送出去；没接回调（例如直连 /v1 接口）时就静默跳过。
+	progress := func(text string) {
 		if request.Progress != nil {
 			request.Progress(text)
 		}
 	}
-	requestStart := time.Now()
-	stage("正在确认账号额度")
-	token, err := s.accounts.ImageToken(ctx, callLog.identity.Routes, callLog.identity.Plans)
+	progress("正在确认账号额度")
+	needUpload := len(request.Images) > 0
+	lease, err := s.accounts.AcquireImageLease(ctx, callLog.identity.Routes, callLog.identity.Plans, needUpload, excludedIDs)
 	if err != nil {
-		return ImageResult{}, false, newImageError(err)
+		imageErr := newImageError(err)
+		if imageErr.Code == "no_authorized_image_account" {
+			callLog.Add("无符合该密钥授权套餐/线路的可用账号", map[string]any{
+				"position": index,
+				"plans":    callLog.identity.Plans,
+				"routes":   callLog.identity.Routes,
+				"error":    imageErr.Error(),
+			})
+		}
+		return ImageResult{}, 0, false, false, imageErr
 	}
-	success := false
-	defer func() { s.accounts.ReleaseImageToken(context.Background(), token, success) }()
-	account, _ := s.accounts.Account(ctx, token)
-	codex := account.IsCodex && slices.Contains(callLog.identity.Routes, "codex")
-	email := ""
-	if account.Email != nil {
-		email = *account.Email
-	}
+	outcome := repository.ImageOutcome{Kind: repository.ImageOutcomeFail}
+	defer func() {
+		outcome.Now = time.Now().UTC()
+		s.accounts.FinishImageLease(context.Background(), lease, outcome)
+	}()
+
+	codex := lease.IsCodex && slices.Contains(callLog.identity.Routes, "codex")
+	email := lease.Email
+	activeToken := lease.AccessToken
 	callLog.Update(map[string]any{"account_email": email})
 	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
-	stage(fmt.Sprintf("已选择账号，正在准备请求（等待 %.0f 秒）", time.Since(requestStart).Seconds()))
+	progress("已选择账号，正在准备请求")
+
 	var data []byte
 	conversationID := ""
+
 	if codex {
 		encoded := make([]string, 0, len(request.Images))
 		for _, image := range request.Images {
 			encoded = append(encoded, base64.StdEncoding.EncodeToString(image))
 		}
+		progress("正在向上游提交生图请求")
 		callLog.Add("请求 Codex 图片生成", map[string]any{"position": index})
-		stage("正在请求 Codex 生成")
-		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, request.Prompt, s.config.Image.CodexModel, s.config.Image.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
-		if err == nil {
-			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
+		data, err = chatgpt.NewCodexAPI(activeToken, chatgpt.CodexBaseURL, lease.Proxy, s.proxy).WithAccountID(lease.AccountIDHeader).StartImageGen(ctx, request.Prompt, s.config.Image.CodexModel, s.config.Image.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
+		if err != nil && invalidTokenError(err) {
+			refreshed, authFailed, refreshErr := s.accounts.RefreshTokenAfter401(ctx, lease)
+			if refreshErr == nil && refreshed != "" && refreshed != activeToken {
+				activeToken = refreshed
+				data, err = chatgpt.NewCodexAPI(activeToken, chatgpt.CodexBaseURL, lease.Proxy, s.proxy).WithAccountID(lease.AccountIDHeader).StartImageGen(ctx, request.Prompt, s.config.Image.CodexModel, s.config.Image.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
+			} else if authFailed {
+				s.accounts.MarkInvalidIfTokenMatches(ctx, lease.AccountID, activeToken, err.Error())
+				imageErr := newImageError(err)
+				imageErr.AccountEmail = email
+				return ImageResult{}, lease.AccountID, true, true, imageErr
+			} else {
+				// 刷新遇瞬时网络/代理错误或未确认令牌失效，绝不标异常或删号，保留可换号重试。
+				imageErr := newImageError(err)
+				imageErr.AccountEmail = email
+				return ImageResult{}, lease.AccountID, false, true, imageErr
+			}
 		}
+		if err != nil {
+			if invalidTokenError(err) {
+				s.accounts.MarkInvalidIfTokenMatches(ctx, lease.AccountID, activeToken, err.Error())
+				imageErr := newImageError(err)
+				imageErr.AccountEmail = email
+				return ImageResult{}, lease.AccountID, true, true, imageErr
+			}
+			if decision := ClassifyUpstreamLimitError(err, time.Now().UTC()); decision.Matched {
+				if decision.OutcomeKind != 0 {
+					outcome = repository.ImageOutcome{
+						Kind:            decision.OutcomeKind,
+						CooldownUntil:   decision.CooldownUntil,
+						DefaultBackoffs: decision.DefaultBackoffs,
+						Reason:          decision.Reason,
+					}
+				}
+				imageErr := &ImageError{
+					Err:          err,
+					Status:       decision.HTTPStatus,
+					Type:         decision.ErrorType,
+					Code:         decision.ErrorCode,
+					AccountEmail: email,
+					RetryAfter:   decision.RetryAfterSecs,
+				}
+				return ImageResult{}, lease.AccountID, decision.OutcomeKind != 0, decision.Retryable, imageErr
+			}
+			imageErr := newImageError(err)
+			imageErr.AccountEmail = email
+			// Codex 仅对明确的 HTTP 建连前/非2xx 错误换号重试，避免流中途断开导致重复生图。
+			var httpErr *chatgpt.UpstreamHTTPError
+			codexRetryable := errors.As(err, &httpErr) && imageRetryable(imageErr)
+			return ImageResult{}, lease.AccountID, false, codexRetryable, imageErr
+		}
+		callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
 	} else {
-		client := chatgpt.NewOpenAIBackendAPI(token, account.Proxy, s.proxy, s.config).WithAccountID(account.AccountID)
+		buildMessage := func() map[string]any {
+			content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
+			for imageIndex, image := range request.Images {
+				content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
+			}
+			msg := map[string]any{"role": "user", "content": content}
+			if settings := imageGenerationSettings(request.Size); settings != nil {
+				msg["image_generation_settings"] = settings
+			}
+			return msg
+		}
+		client := chatgpt.NewOpenAIBackendAPI(activeToken, lease.Proxy, s.proxy, s.config).WithAccountID(lease.AccountIDHeader)
+		progress("正在向上游提交生图请求")
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
-		// 纯文生图没有参考图，不能沿用“上传参考图”的文案，否则卡片显示的过程与实际不符。
-		if len(request.Images) > 0 {
-			stage("正在上传参考图和提示词")
-		} else {
-			stage("正在提交提示词")
-		}
-		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
-		for imageIndex, image := range request.Images {
-			content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
-		}
-		message := map[string]any{"role": "user", "content": content}
-		if settings := imageGenerationSettings(request.Size); settings != nil {
-			message["image_generation_settings"] = settings
-		}
 		policyText := strings.Builder{}
-		conversationID, err = client.StartConversation(ctx, []map[string]any{message}, s.config.DefaultModel, "", []string{"picture_v2"}, false, func(value string) error {
+		conversationID, err = client.StartConversation(ctx, []map[string]any{buildMessage()}, s.config.DefaultModel, "", []string{"picture_v2"}, false, func(value string) error {
 			policyText.WriteString(value)
 			return nil
 		})
-		if err == nil {
-			stage(fmt.Sprintf("上游已返回，正在检查图片（对话耗时 %.0f 秒）", time.Since(requestStart).Seconds()))
-		}
-		if err == nil && policyText.Len() > 0 {
-			// 生成图片后助手也会附带说明文字，只有会话里没有图片时才视为拒绝
-			var ids []string
-			if ids, err = client.ImageIDs(ctx, conversationID); err == nil && len(ids) == 0 {
-				err = &ImageError{Err: errors.New(policyText.String()), Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
+		if err != nil && conversationID == "" && invalidTokenError(err) {
+			refreshed, authFailed, refreshErr := s.accounts.RefreshTokenAfter401(ctx, lease)
+			if refreshErr == nil && refreshed != "" && refreshed != activeToken {
+				activeToken = refreshed
+				client = chatgpt.NewOpenAIBackendAPI(activeToken, lease.Proxy, s.proxy, s.config).WithAccountID(lease.AccountIDHeader)
+				policyText.Reset()
+				conversationID, err = client.StartConversation(ctx, []map[string]any{buildMessage()}, s.config.DefaultModel, "", []string{"picture_v2"}, false, func(value string) error {
+					policyText.WriteString(value)
+					return nil
+				})
+			} else if authFailed {
+				s.accounts.MarkInvalidIfTokenMatches(ctx, lease.AccountID, activeToken, err.Error())
+				imageErr := newImageError(err)
+				imageErr.AccountEmail = email
+				return ImageResult{}, lease.AccountID, true, true, imageErr
+			} else {
+				// 刷新遇瞬时网络/代理错误或未确认令牌失效，绝不标异常或删号，保留可换号重试。
+				imageErr := newImageError(err)
+				imageErr.AccountEmail = email
+				return ImageResult{}, lease.AccountID, false, conversationID == "", imageErr
 			}
 		}
+		if err != nil {
+			if invalidTokenError(err) {
+				s.accounts.MarkInvalidIfTokenMatches(ctx, lease.AccountID, activeToken, err.Error())
+				imageErr := newImageError(err)
+				imageErr.AccountEmail = email
+				return ImageResult{}, lease.AccountID, true, conversationID == "", imageErr
+			}
+			if decision := ClassifyUpstreamLimitError(err, time.Now().UTC()); decision.Matched {
+				if decision.OutcomeKind != 0 {
+					outcome = repository.ImageOutcome{
+						Kind:            decision.OutcomeKind,
+						CooldownUntil:   decision.CooldownUntil,
+						DefaultBackoffs: decision.DefaultBackoffs,
+						Reason:          decision.Reason,
+					}
+				}
+				imageErr := &ImageError{
+					Err:          err,
+					Status:       decision.HTTPStatus,
+					Type:         decision.ErrorType,
+					Code:         decision.ErrorCode,
+					AccountEmail: email,
+					RetryAfter:   decision.RetryAfterSecs,
+				}
+				return ImageResult{}, lease.AccountID, decision.OutcomeKind != 0, decision.Retryable, imageErr
+			}
+			imageErr := newImageError(err)
+			imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
+			return ImageResult{}, lease.AccountID, false, conversationID == "" && imageRetryable(imageErr), imageErr
+		}
+
+		var ids []string
+		if policyText.Len() > 0 {
+			textDecision := ClassifyAssistantNoImageText(policyText.String(), time.Now().UTC())
+			if textDecision.Kind != AssistantTextUnknown {
+				// 明确识别到拒图/限流/故障文案后，先核实一次会话中确实没有图片，再做精准分类与冷却
+				ids, err = client.ImageIDs(ctx, conversationID)
+				if err == nil && len(ids) == 0 {
+					switch textDecision.Kind {
+					case AssistantTextContentPolicy:
+						imageErr := &ImageError{Err: errors.New(policyText.String()), Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "content_policy_violation", AccountEmail: email}
+						return ImageResult{}, lease.AccountID, false, false, imageErr
+					case AssistantTextImageQuota:
+						outcome = repository.ImageOutcome{
+							Kind:            repository.ImageOutcomeImageCooldown,
+							CooldownUntil:   textDecision.CooldownUntil,
+							DefaultBackoffs: textDecision.DefaultBackoffs,
+							Reason:          textDecision.Reason,
+						}
+						imageErr := &ImageError{Err: errors.New(policyText.String()), Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota", AccountEmail: email, RetryAfter: textDecision.RetryAfterSecs}
+						return ImageResult{}, lease.AccountID, true, true, imageErr
+					case AssistantTextImageRateLimit:
+						outcome = repository.ImageOutcome{
+							Kind:            repository.ImageOutcomeImageCooldown,
+							CooldownUntil:   textDecision.CooldownUntil,
+							DefaultBackoffs: textDecision.DefaultBackoffs,
+							Reason:          textDecision.Reason,
+						}
+						imageErr := &ImageError{Err: errors.New(policyText.String()), Status: http.StatusTooManyRequests, Type: "rate_limit_error", Code: "rate_limit_exceeded", AccountEmail: email, RetryAfter: textDecision.RetryAfterSecs}
+						return ImageResult{}, lease.AccountID, true, true, imageErr
+					case AssistantTextTechnicalError:
+						imageErr := &ImageError{Err: errors.New(policyText.String()), Status: http.StatusBadGateway, Type: "server_error", Code: "upstream_error", AccountEmail: email}
+						return ImageResult{}, lease.AccountID, false, true, imageErr
+					}
+				}
+			}
+		}
+
 		if err == nil {
 			callLog.Update(map[string]any{"conversation_id": conversationID})
 			callLog.Add("上游对话已结束", map[string]any{"conversation_id": conversationID, "position": index})
-			callLog.Add("开始轮询上游图片", map[string]any{"conversation_id": conversationID, "position": index})
-			stage("等待上游出图")
-			var ids []string
-			waitStarted := time.Now()
-			limited := false
-			ids, err = client.PollImages(ctx, conversationID)
-			if err != nil && strings.Contains(err.Error(), "生图超时") && ctx.Err() == nil {
-				// 上游没出图时，先看它最后一句说了什么。如果已经明确是额度/限流，
-				// 再等下去也没用，直接换号，别让这张卡白耗时间。
-				hint := clipText(client.LastAssistantText(ctx, conversationID), 160)
-				if imageLimitHint(hint) {
-					limited = true
-					callLog.Add("上游提示额度受限，直接换号", map[string]any{"conversation_id": conversationID, "text": hint, "position": index})
-					err = &ImageError{
-						Err:    fmt.Errorf("上游提示额度受限，等待 %d 秒后不再继续等：%s", int(time.Since(waitStarted).Seconds()), hint),
-						Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota",
+			if len(ids) == 0 {
+				progress("等待上游出图")
+				callLog.Add("开始轮询上游图片", map[string]any{"conversation_id": conversationID, "position": index})
+				waitStarted := time.Now()
+				ids, err = client.PollImages(ctx, conversationID)
+				if err != nil && strings.Contains(err.Error(), "生图超时") && ctx.Err() == nil {
+					// 上游没出图时先看它最后一句说了什么：如果已经明确是额度/限流，
+					// 再等下去也没用，直接让这个账号进冷却、换号重试。
+					hint := clipText(client.LastAssistantText(ctx, conversationID), 160)
+					if hint != "" && imageLimitHint(hint) {
+						outcome = repository.ImageOutcome{Kind: repository.ImageOutcomeImageCooldown, Reason: hint}
+						callLog.Add("上游提示额度受限，直接换号", map[string]any{"conversation_id": conversationID, "text": hint, "position": index})
+						imageErr := &ImageError{
+							Err:            fmt.Errorf("上游提示额度受限，等待 %d 秒后不再继续等：%s", int(time.Since(waitStarted).Seconds()), hint),
+							Status:         http.StatusTooManyRequests,
+							Type:           "insufficient_quota",
+							Code:           "insufficient_quota",
+							ConversationID: conversationID,
+							AccountEmail:   email,
+							RetryAfter:     5,
+						}
+						return ImageResult{}, lease.AccountID, true, true, imageErr
+					}
+					// 把"等了多久"和"上游最后回了什么"都写进错误，别只给一句超时。
+					err = fmt.Errorf("%w（本次共等 %d 秒）", err, int(time.Since(waitStarted).Seconds()))
+					if hint != "" {
+						callLog.Add("上游未出图，最后一条回复", map[string]any{"conversation_id": conversationID, "text": hint, "position": index})
+						err = fmt.Errorf("%w；上游最后一条回复：%s", err, hint)
 					}
 				}
 			}
 			if err == nil {
+				progress("正在下载图片")
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
-				stage("正在下载图片")
 				data, err = client.Download(ctx, conversationID, ids[0])
-			} else if !limited && strings.Contains(err.Error(), "生图超时") {
-				// 把"等了多久"和"上游最后回了什么"都写进错误，别只给一句超时。
-				err = fmt.Errorf("%w（本次共等 %d 秒）", err, int(time.Since(waitStarted).Seconds()))
-				if conversationID != "" {
-					if text := clipText(client.LastAssistantText(ctx, conversationID), 120); text != "" {
-						callLog.Add("上游未出图，最后一条回复", map[string]any{"conversation_id": conversationID, "text": text, "position": index})
-						err = fmt.Errorf("%w；上游最后一条回复：%s", err, text)
-					}
-				}
+			} else if policyText.Len() > 0 {
+				// 未知助手文案经过完整轮询后仍无图片，返回原文本但不盲目重复生图
+				imageErr := &ImageError{Err: errors.New(policyText.String()), Status: http.StatusBadGateway, Type: "server_error", Code: "upstream_error", ConversationID: conversationID, AccountEmail: email}
+				return ImageResult{}, lease.AccountID, false, false, imageErr
 			}
 		}
 	}
+
 	if err != nil {
 		imageErr := newImageError(err)
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
-		return ImageResult{}, imageRetryable(imageErr), imageErr
+		return ImageResult{}, lease.AccountID, false, conversationID == "" && imageRetryable(imageErr), imageErr
 	}
-	stage("正在保存图片")
-	stored, err := s.images.Save(ctx, data, request.BaseURL)
+	progress("正在保存图片")
+	stored, err := s.images.Save(ctx, data, request.BaseURL, request.Prompt)
 	if err != nil {
 		// 图已经生成出来了，只是写盘/写库失败；换账号重试等于再向上游要一张图，白烧额度。
 		imageErr := newImageError(err)
-		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
 		imageErr.Status, imageErr.Type, imageErr.Code = http.StatusInternalServerError, "server_error", "image_storage_failed"
 		imageErr.Err = fmt.Errorf("图片已生成但保存失败：%w", err)
-		return ImageResult{}, false, imageErr
+		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
+		return ImageResult{}, lease.AccountID, false, false, imageErr
 	}
-	width, height := imageSize(data)
-	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt, Width: width, Height: height}
+	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
 	callLog.Add("图片已保存", map[string]any{"position": index, "url": stored.URL})
-	success = true
-	return result, false, nil
+	outcome = repository.ImageOutcome{Kind: repository.ImageOutcomeSuccess}
+	return result, lease.AccountID, false, false, nil
 }
 
 func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *CallLog) ([]ImageResult, error) {
@@ -414,71 +561,101 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	}
 	request.Images = applyMasks(request.Images, request.Masks)
 	results := make([]ImageResult, request.Count)
-	failures := make([]error, request.Count)
+	errs := make(chan error, request.Count)
 	var wait sync.WaitGroup
 	for index := range request.Count {
 		wait.Add(1)
 		go func(index int) {
 			defer wait.Done()
-			for attempt := 0; ; attempt++ {
-				result, retryable, err := s.generateImage(ctx, request, callLog, index)
+			excludedIDs := []int64{}
+			excludedSet := map[int64]bool{}
+			accountSwitches := 0
+			transientAttempts := 0
+			maxAccountSwitches := max(10, s.config.Image.AccountRetries+1)
+			var lastLimitErr *ImageError
+			for {
+				result, accountID, accountSwitched, retryable, err := s.generateImage(ctx, request, callLog, index, excludedIDs)
 				if err == nil {
 					results[index] = result
 					return
 				}
-				if !retryable || attempt >= s.config.Image.AccountRetries || ctx.Err() != nil {
-					// 单张失败只记在这一张上，不连累同批其他已经出图的张
-					results[index] = ImageResult{Error: err.Error()}
-					failures[index] = err
+				if accountID > 0 && !excludedSet[accountID] {
+					excludedSet[accountID] = true
+					excludedIDs = append(excludedIDs, accountID)
+				}
+				var ie *ImageError
+				if errors.As(err, &ie) && ie.Status == http.StatusTooManyRequests {
+					lastLimitErr = ie
+				}
+				if !retryable || ctx.Err() != nil {
+					if ie != nil && ie.Code == "insufficient_quota" && ie.RetryAfter == 0 && lastLimitErr != nil && lastLimitErr.RetryAfter > 0 {
+						ie.RetryAfter = lastLimitErr.RetryAfter
+					}
+					// 记下这一张的失败原因，若同批其他张成功，就只把这张标红。
+					results[index].Error = err.Error()
+					errs <- err
 					return
 				}
-				callLog.Add("更换账号重试", map[string]any{"position": index, "attempt": attempt + 1, "error": err.Error()})
+				if accountSwitched {
+					accountSwitches++
+					if accountSwitches >= maxAccountSwitches {
+						results[index].Error = err.Error()
+						errs <- err
+						return
+					}
+					callLog.Add("账号限流切换其他账号重试", map[string]any{"position": index, "switch": accountSwitches, "error": err.Error()})
+					continue
+				}
+				if transientAttempts >= s.config.Image.AccountRetries {
+					results[index].Error = err.Error()
+					errs <- err
+					return
+				}
+				transientAttempts++
+				callLog.Add("更换账号重试", map[string]any{"position": index, "attempt": transientAttempts, "error": err.Error()})
 			}
 		}(index)
 	}
 	wait.Wait()
-	success := 0
-	firstErr := error(nil)
-	for index, result := range results {
-		if result.URL != "" {
-			success++
-			continue
-		}
-		if firstErr == nil && failures[index] != nil {
-			firstErr = failures[index]
+	close(errs)
+	// 一批里只要有一张出图就算部分成功：成功的照常返回，失败的用 Error 带回，
+	// 不再因为一张失败就把整批已生成好的图丢掉。
+	failure := error(nil)
+	for item := range errs {
+		if failure == nil {
+			failure = item
 		}
 	}
-	if success == 0 {
-		detail := map[string]any{"error": "no image generated"}
-		var imageErr *ImageError
-		if firstErr != nil && errors.As(firstErr, &imageErr) {
-			detail["account_email"], detail["conversation_id"] = imageErr.AccountEmail, imageErr.ConversationID
-			detail["error"] = firstErr.Error()
-		}
-		callLog.Save("调用失败", "failed", detail)
-		if firstErr == nil {
-			firstErr = errors.New("no image generated")
-		}
-		return nil, firstErr
-	}
-	urls := make([]string, 0, success)
+	urls := make([]string, 0, len(results))
+	reasons := make([]string, 0, len(results))
 	for _, result := range results {
 		if result.URL != "" {
 			urls = append(urls, result.URL)
+			continue
+		}
+		if result.Error != "" {
+			reasons = append(reasons, result.Error)
 		}
 	}
-	detail := map[string]any{"urls": urls, "requested": request.Count, "success": success}
-	if success < request.Count {
-		reasons := make([]string, 0, request.Count-success)
-		for _, result := range results {
-			if result.URL == "" && result.Error != "" {
-				reasons = append(reasons, result.Error)
+	if len(urls) == 0 {
+		detail := map[string]any{"error": ""}
+		if failure != nil {
+			detail["error"] = failure.Error()
+			var imageErr *ImageError
+			if errors.As(failure, &imageErr) {
+				detail["account_email"], detail["conversation_id"] = imageErr.AccountEmail, imageErr.ConversationID
 			}
 		}
-		detail["failed"] = reasons
-		callLog.Save("部分成功", "success", detail)
+		callLog.Save("调用失败", "failed", detail)
+		if failure == nil {
+			failure = errors.New("没有生成出图片，请重试")
+		}
+		return nil, failure
+	}
+	if len(reasons) > 0 {
+		callLog.Save("部分成功", "success", map[string]any{"urls": urls, "requested": request.Count, "success": len(urls), "failed": reasons})
 	} else {
-		callLog.Save("调用完成", "success", detail)
+		callLog.Save("调用完成", "success", map[string]any{"urls": urls})
 	}
 	return results, nil
 }
@@ -494,21 +671,19 @@ func newImageError(err error) *ImageError {
 	// 结果是换账号再打一次、白烧一次额度。
 	var upstreamErr *chatgpt.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) {
-		body := strings.ToLower(upstreamErr.Body)
 		switch {
 		case upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity):
-			// 会话准备参数被拒与账号无关，换号没有意义
+			// 会话准备参数被拒与账号无关，换号没有意义。
 			return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
 		case upstreamErr.StatusCode == http.StatusTooManyRequests:
-			// 429 不一定是"图片额度用光"，也可能只是这一下被限流；文案要能区分，别让人去查账号。
+			// 走到这里的 429 没被限流分类器识别，仍按"额度/限流"处理，文案要能区分。
 			return &ImageError{Err: fmt.Errorf("上游返回 429（额度用尽或临时限流）：%s", clipText(upstreamErr.Body, 80)), Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota"}
 		case upstreamErr.StatusCode == http.StatusUnauthorized || upstreamErr.StatusCode == http.StatusForbidden:
 			return &ImageError{Err: err, Status: upstreamErr.StatusCode, Type: "invalid_request_error", Code: "upstream_auth_failed"}
-		case upstreamErr.StatusCode == http.StatusBadRequest && (strings.Contains(body, "policy") || strings.Contains(body, "safety") || strings.Contains(body, "违规")):
+		case upstreamErr.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(upstreamErr.Body), "policy"):
 			return &ImageError{Err: err, Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "content_policy_violation"}
 		}
 	}
-	// 没有状态码时退回到文案判断（老行为，只作兜底）
 	message := strings.ToLower(err.Error())
 	if strings.Contains(message, "图片额度") || strings.Contains(message, "no available") && strings.Contains(message, "image quota") {
 		return &ImageError{Err: errors.New("no available image quota"), Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
@@ -517,6 +692,16 @@ func newImageError(err error) *ImageError {
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
 	}
 	return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "upstream_error"}
+}
+
+// clipText 按字符截断，用于把上游回复塞进错误文案又不撑爆卡片。
+func clipText(value string, limit int) string {
+	value = strings.TrimSpace(strings.Join(strings.Fields(value), " "))
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "…"
 }
 
 // imageLimitHint 判断上游最后一句是不是在说"额度用完了/被限流了"。
@@ -535,16 +720,6 @@ func imageLimitHint(text string) bool {
 		}
 	}
 	return false
-}
-
-// clipText 按字符截断，用于把上游回复塞进错误文案又不撑爆卡片。
-func clipText(value string, limit int) string {
-	value = strings.TrimSpace(strings.Join(strings.Fields(value), " "))
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit]) + "…"
 }
 
 // imageRetryable 判断换账号重试是否有意义：内容违规和上游准备参数被拒绝都与账号无关。
@@ -628,9 +803,7 @@ func imageGenerationSettings(size string) map[string]any {
 	options := []struct {
 		label string
 		value float64
-	}{
-		{"1:1", 1}, {"4:3", 4.0 / 3}, {"3:4", 3.0 / 4}, {"16:9", 16.0 / 9}, {"9:16", 9.0 / 16},
-	}
+	}{{"1:1", 1}, {"4:3", 4.0 / 3}, {"3:4", 3.0 / 4}, {"16:9", 16.0 / 9}, {"9:16", 9.0 / 16}}
 	best, bestDiff := "", math.MaxFloat64
 	for _, option := range options {
 		diff := math.Abs(math.Log(ratio / option.value))
