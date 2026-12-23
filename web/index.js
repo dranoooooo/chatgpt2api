@@ -864,7 +864,7 @@ Alpine.data("overview", () => {
 /** 生图真实步骤：与后端 ai.go 里 stage() 上报的文案一一对应，卡片按当前文案点亮到第几步。 */
 const imageStages = [
   { label: "确认账号额度", match: ["正在确认账号额度", "已选择账号", "等待账号"] },
-  { label: "提交请求", match: ["正在提交提示词", "正在上传参考图", "正在请求 Codex", "正在准备请求"] },
+  { label: "提交请求", match: ["正在向上游提交生图请求", "正在提交提示词", "正在上传参考图", "正在请求 Codex", "正在准备请求"] },
   { label: "等待上游出图", match: ["上游已返回", "正在检查图片", "等待上游出图"] },
   { label: "下载图片", match: ["正在下载图片"] },
   { label: "保存图片", match: ["正在保存图片", "正在上传图床"] },
@@ -889,7 +889,10 @@ const thumbUrl = (url) => url && url.includes("/images/") ? url.replace("/images
 const sameImagePart = (a, b) => Boolean(a && b) && a.task_id === b.task_id && a.status === b.status && a.url === b.url && a.progress === b.progress && a.error === b.error && a.width === b.width && a.height === b.height;
 // 写进会话记录的一律用缩略版，避免几 MB 的 base64 反复回写；发给接口的仍用原图。
 // 会话记录里只落服务器的短地址：以前这里塞的是压过的 base64，一条记录能到几百 KB，列表和打开会话都跟着慢。
-const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
+const userContent = (text, images) => {
+  const ready = (images || []).filter((image) => image && image.url);
+  return ready.length ? [...(text ? [{ type: "text", text }] : []), ...ready.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
+};
 const sizeOf = (settings) => settings.ratio === "auto" ? "auto" : ratios.find(([value]) => value === settings.ratio).slice(1, 3).join("x");
 const fromUrl = async (url, name) => ({ id: uid(), name, url, file: await urlToFile(url, name) });
 
@@ -1031,7 +1034,7 @@ Alpine.data("chat", () => {
     saveDraft() {
       try {
         // 草稿只存缩略版：localStorage 只有 5MB，原图 base64 会直接超限，导致整份草稿静默丢失。
-      draft.set({ input: this.input, images: this.images.map(({ id, name, url }) => ({ id, name, url })) });
+      draft.set({ input: this.input, images: this.images.filter((image) => image.url).map(({ id, name, url }) => ({ id, name, url })) });
       } catch { /* 本地存储不足时仅保留在当前页面 */ }
     },
 
@@ -1321,18 +1324,41 @@ Alpine.data("chat", () => {
 
     async addImages(files) {
       this.error = "";
-      try {
-        for (const file of [...files]) {
-          if (!file.type.startsWith("image/")) throw new Error(`${file.name} 不是图片文件`);
-          if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 超过 10MB`);
-          const preview = await downscale(await readDataUrl(file));
-          const uploaded = await uploadReference(file);
-          this.images.push({ id: uid(), name: file.name, url: uploaded.url, preview, file });
-        }
-        this.saveDraft();
-      } catch (error) {
-        this.error = error.message;
+      for (const file of [...files]) {
+        if (!file.type.startsWith("image/")) { this.error = `${file.name} 不是图片文件`; continue; }
+        if (file.size > 10 * 1024 * 1024) { this.error = `${file.name} 超过 10MB`; continue; }
+        const id = uid();
+        // 先落地本地缩略图，缩略图立刻出现在输入框上方；上传在后台跑，点提交时会等它完成。
+        const preview = await downscale(await readDataUrl(file));
+        const image = { id, name: file.name, url: "", preview, file, uploading: true, task: null };
+        this.images.push(image);
+        const target = this.images[this.images.length - 1];
+        target.task = uploadReference(file).then((uploaded) => {
+          const current = this.images.find((item) => item.id === id);
+          if (current) { current.url = uploaded.url; current.uploading = false; }
+          this.saveDraft();
+          return uploaded.url;
+        }).catch((error) => {
+          this.images = this.images.filter((item) => item.id !== id);
+          this.error = `${file.name} 上传失败：${error.message}`;
+          this.saveDraft();
+          throw error;
+        });
       }
+      this.saveDraft();
+    },
+
+    /** 提交前等参考图传完：上传是后台跑的，用户可能刚选完就点了发送。 */
+    async readyImages(list) {
+      const items = Array.isArray(list) ? list : [];
+      const pending = items.filter((image) => image && image.task && !image.url);
+      if (pending.length) {
+        await Promise.all(pending.map((image) => image.task.catch(() => {})));
+      }
+      if (items.some((image) => image && !image.url)) {
+        throw new Error("参考图还没上传完成，稍等一下再点发送");
+      }
+      return items;
     },
 
     /* ---------- 图上标注：把圈画烧进参考图，再随参考图一起提交 ---------- */
@@ -1501,7 +1527,8 @@ Alpine.data("chat", () => {
       this.error = "";
       let id, base, turn, output = "";
       try {
-        ({ id, messages: base, turn } = await this.begin("chat", this.model, this.input || "图片提问", userContent(this.input, this.images), extra));
+        const refs = await this.readyImages(this.images);
+        ({ id, messages: base, turn } = await this.begin("chat", this.model, this.input || "图片提问", userContent(this.input, refs), extra));
         this.input = "";
         this.images = [];
         this.saveDraft();
@@ -1602,6 +1629,9 @@ Alpine.data("chat", () => {
     },
 
     async runImageTurn(prompt, model, settings, refs) {
+      // 参考图是后台在上传的：先等它们拿到服务器地址，否则这一轮会漏掉参考图。
+      refs = await this.readyImages(refs).catch((error) => { this.error = error.message; return null; });
+      if (!refs) return;
       // at 记录点击提交的时刻：提交响应丢了也能按“提示词 + 时间”把后端任务认领回来。
       const turn = { token: uid(), prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url }) => ({ id, name, url })), at: Date.now() };
       const extra = { image_settings: turn.settings };

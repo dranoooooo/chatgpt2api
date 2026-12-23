@@ -294,8 +294,13 @@ func (s *AccountService) EarliestImageRecovery(ctx context.Context, routes []str
 // AcquireImageLease 按动态冷却、上传限流与单并发探活规则原子抢占一个生图账号租约；
 // 正常路径零网络 preflight，仅在本地 JWT exp <= 5 分钟临期时按需串行续期。
 func (s *AccountService) AcquireImageLease(ctx context.Context, routes []string, plans []string, needUpload bool, excludedIDs []int64) (repository.ImageLease, error) {
-	const maxWaitTicks = 15
+	// 等多久算"账号都忙"：账号少的时候三张图一起提，后两张本来就要排队，
+	// 以前固定 15 秒就放弃，卡片上一直停在"正在确认账号额度"然后报全忙。改成可调，默认 60 秒。
+	maxWaitTicks := 15
 	concurrency := max(1, s.proxy.config.Image.AccountConcurrency)
+	if s.proxy != nil && s.proxy.config != nil && s.proxy.config.Image.AccountWaitSeconds > 0 {
+		maxWaitTicks = s.proxy.config.Image.AccountWaitSeconds
+	}
 	dailyLimit := s.DailyLimit()
 
 	for waits := 0; ; {

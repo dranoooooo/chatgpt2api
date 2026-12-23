@@ -277,7 +277,26 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	}
 	progress("正在确认账号额度")
 	needUpload := len(request.Images) > 0
+	// 账号可能全在冷却/占满，租约最多会等十几秒，期间一直停在同一句文案上会让人以为卡死：
+	// 等超过几秒就把等待时长报上去，卡片上的文字会跟着跳。
+	waitStarted := time.Now()
+	waitStop := make(chan struct{})
+	var waitOnce sync.Once
+	stopWait := func() { waitOnce.Do(func() { close(waitStop) }) }
+	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-waitStop:
+				return
+			case <-ticker.C:
+				progress(fmt.Sprintf("正在确认账号额度（等空闲账号 %d 秒）", int(time.Since(waitStarted).Seconds())))
+			}
+		}
+	}()
 	lease, err := s.accounts.AcquireImageLease(ctx, callLog.identity.Routes, callLog.identity.Plans, needUpload, excludedIDs)
+	stopWait()
 	if err != nil {
 		imageErr := newImageError(err)
 		if imageErr.Code == "no_authorized_image_account" {

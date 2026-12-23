@@ -53,6 +53,8 @@ type ImageSettings struct {
 	AccountConcurrency     int          `yaml:"account_concurrency" json:"account_concurrency"`
 	AccountRetries         int          `yaml:"account_retries" json:"account_retries"`
 	AccountDailyLimit      int          `yaml:"account_daily_limit" json:"account_daily_limit"`
+	// AccountWaitSeconds 账号全在冷却/占满时，一张图最多排队等多久（秒）。等不到才报"账号都忙"。
+	AccountWaitSeconds     int          `yaml:"account_wait_seconds" json:"account_wait_seconds"`
 	CodexModel             string       `yaml:"codex_model" json:"codex_model"`
 	CodexImageModel        string       `yaml:"codex_image_model" json:"codex_image_model"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
@@ -109,7 +111,7 @@ func Load(path string) (*Config, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
+	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{AccountWaitSeconds: 60, RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
 	if len(data) > 0 {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
@@ -248,6 +250,7 @@ func (c *Config) Environment() []EnvEntry {
 	item("图片生成", "IMAGE_POLL_INITIAL_WAIT_SECS", "提交后先等多久才开始轮询，默认 5 秒。上游高峰时调大到 10 秒可少发无效请求。", decimal(c.Image.PollInitialWaitSeconds), "image_poll_initial_wait_secs", "number", "秒", false)
 	item("图片生成", "IMAGE_POLL_INTERVAL_SECS", "两次轮询之间的间隔，默认 3 秒。越小越及时，但对上游请求越多。", decimal(c.Image.PollIntervalSeconds), "image_poll_interval_secs", "number", "秒", false)
 	item("图片生成", "IMAGE_ACCOUNT_CONCURRENCY", "单个账号同时进行的图片任务上限，默认 3。账号少、额度紧时设 1，避免同一账号被压多张。", number(c.Image.AccountConcurrency), "image_account_concurrency", "number", "个", false)
+	item("图片生成", "IMAGE_ACCOUNT_WAIT_SECONDS", "账号都在冷却或占满时，一张图最多排队等多久，默认 60 秒；等不到才报“账号都忙”。高峰想少失败就调大。", number(c.Image.AccountWaitSeconds), "image_account_wait_seconds", "number", "秒", false)
 	item("图片生成", "IMAGE_ACCOUNT_RETRIES", "失败后换号重试的次数，默认 1；设 0 表示失败即返回、不再换号。", number(c.Image.AccountRetries), "image_account_retries", "number", "次", false)
 	item("界面与请求", "UI_TASK_POLL_SECS", "生图任务轮询间隔，默认 3 秒。调小更跟手但请求更多；调大更省流量。只能改平台变量。", number(EnvInt("UI_TASK_POLL_SECS", 3)), "", "", "", false)
 	item("界面与请求", "UI_TASK_SAVE_SECS", "生图进度落库节流，默认 5 秒一次；任务收尾和离开会话时仍会立即落库。只能改平台变量。", number(EnvInt("UI_TASK_SAVE_SECS", 5)), "", "", "", false)
@@ -322,6 +325,7 @@ func applyImageEnv(cfg *Config) {
 	cfg.Image.AccountConcurrency = envInt("IMAGE_ACCOUNT_CONCURRENCY", cfg.Image.AccountConcurrency)
 	cfg.Image.AccountRetries = envInt("IMAGE_ACCOUNT_RETRIES", cfg.Image.AccountRetries)
 	cfg.Image.AccountDailyLimit = envInt("IMAGE_ACCOUNT_DAILY_LIMIT", cfg.Image.AccountDailyLimit)
+	cfg.Image.AccountWaitSeconds = envInt("IMAGE_ACCOUNT_WAIT_SECONDS", cfg.Image.AccountWaitSeconds)
 	cfg.Image.MinFreeMB = envInt("IMAGE_MIN_FREE_MB", cfg.Image.MinFreeMB)
 	cfg.Account.RemoveConversation = envBool("REMOVE_CONVERSATION_AFTER_RESULT", cfg.Account.RemoveConversation)
 }
@@ -353,7 +357,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	// raw 里根本没有 image/account，于是回读时只有本次提交的键，其余字段被清零。
 	image := structMap(c.Image)
 	account := structMap(c.Account)
-	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_account_daily_limit": "account_daily_limit", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
+	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_account_daily_limit": "account_daily_limit", "image_account_wait_seconds": "account_wait_seconds", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
@@ -435,6 +439,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_account_concurrency"] = c.Image.AccountConcurrency
 	result["image_account_retries"] = c.Image.AccountRetries
 	result["image_account_daily_limit"] = c.Image.AccountDailyLimit
+	result["image_account_wait_seconds"] = c.Image.AccountWaitSeconds
 	result["image_codex_model"] = c.Image.CodexModel
 	result["image_codex_image_model"] = c.Image.CodexImageModel
 	result["image_min_free_mb"] = c.Image.MinFreeMB
